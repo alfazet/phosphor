@@ -24,7 +24,7 @@ struct Probe {
     f32 total_lum = 0.0f;
 
     // null unless the scene has area lights
-    cl::Buffer etri_v0, etri_e1, etri_e2, etri_uv;
+    cl::Buffer etri_verts, etri_normals;
 
     float4 scene_center{{0.0f, 0.0f, 0.0f, 0.0f}};
     f32 scene_radius = 1.0f;
@@ -42,6 +42,24 @@ inline AreaTriangle area_tri(float4 a, float4 b, float4 c, float4 uv = float4{{0
 inline const cl::Buffer &or_dummy(const cl::Buffer &b, const cl::Buffer &fallback) {
     return b() != nullptr ? b : fallback;
 }
+
+f32 dot3(const float4 &a, const float4 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+float4 cross3(const float4 &a, const float4 &b) {
+    return {{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x, 0.0f}};
+}
+
+bool same_dir(const float4 &a, const float4 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+f32 rel_err(const float4 &v, const float4 &ex) {
+    return std::max({std::abs(v.x - ex.x) / ex.x, std::abs(v.y - ex.y) / ex.y, std::abs(v.z - ex.z) / ex.z});
+}
+
+f32 abs_err(const float4 &v, const float4 &ex) {
+    return std::max({std::abs(v.x - ex.x), std::abs(v.y - ex.y), std::abs(v.z - ex.z)});
+}
+
+float4 normalize(const float4 a) { return vec3_to_float4(glm::normalize(float4_to_vec3(a))); }
 
 struct Samples {
     std::vector<float4> origin, dir, power;
@@ -75,22 +93,32 @@ inline Probe make(const ClContext &ctx, std::vector<Light> lights, const std::ve
 
     p.dummy = cl::Buffer(ctx.context, CL_MEM_READ_ONLY, 1024);
 
+    p.n_tris = tris.size();
     if (p.n_tris > 0) {
-        std::vector<float4> v0(p.n_tris), e1(p.n_tris), e2(p.n_tris), uv(p.n_tris);
+        std::vector<TriangleVertices> tv(p.n_tris);
+        std::vector<TriangleNormals> tn(p.n_tris);
         for (u32 i = 0; i < p.n_tris; i++) {
-            v0[i] = tris[i].v0;
-            e1[i] = tris[i].e1;
-            e2[i] = tris[i].e2;
-            uv[i] = tris[i].uv;
+            const AreaTriangle &t = tris[i];
+
+            TriangleVertices v{};
+            v.v0 = t.v0;
+            v.v1 = float4{{t.v0.x + t.e1.x, t.v0.y + t.e1.y, t.v0.z + t.e1.z, 0.0f}};
+            v.v2 = float4{{t.v0.x + t.e2.x, t.v0.y + t.e2.y, t.v0.z + t.e2.z, 0.0f}};
+            tv[i] = v;
+
+            const float4 cr = cross3(t.e1, t.e2);
+            const f32 len = std::sqrt(dot3(cr, cr));
+            const float4 n{{cr.x / len, cr.y / len, cr.z / len, 0.0f}};
+            TriangleNormals nn{};
+            nn.n0 = n;
+            nn.n1 = n;
+            nn.n2 = n;
+            tn[i] = nn;
         }
-        auto upload = [&](const std::vector<float4> &src) {
-            return cl::Buffer(ctx.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(float4) * src.size(),
-                              const_cast<float4 *>(src.data()));
-        };
-        p.etri_v0 = upload(v0);
-        p.etri_e1 = upload(e1);
-        p.etri_e2 = upload(e2);
-        p.etri_uv = upload(uv);
+        p.etri_verts = cl::Buffer(ctx.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                                  sizeof(TriangleVertices) * p.n_tris, tv.data());
+        p.etri_normals = cl::Buffer(ctx.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                                    sizeof(TriangleNormals) * p.n_tris, tn.data());
     }
 
     return p;
@@ -115,8 +143,8 @@ inline Samples run_sample_light(const ClContext &ctx, Probe &p, u32 n, u32 seed)
     cl::Buffer bp(ctx.context, CL_MEM_WRITE_ONLY, sizeof(float4) * n);
 
     set_kernel_args(p.kernel, p.lights, p.n_lights, p.pref_sum, p.total_lum, p.scene_center, p.scene_radius,
-                    or_dummy(p.etri_v0, p.dummy), or_dummy(p.etri_e1, p.dummy), or_dummy(p.etri_e2, p.dummy),
-                    or_dummy(p.etri_uv, p.dummy), p.dummy, p.dummy, p.dummy, p.dummy, seed, n, bo, bd, bp);
+                    or_dummy(p.etri_verts, p.dummy), or_dummy(p.etri_normals, p.dummy), p.dummy, p.dummy, p.dummy,
+                    p.dummy, p.dummy, p.dummy, seed, n, bo, bd, bp);
 
     const u32 wg = static_cast<u32>(std::min<usize>(64, ctx.max_work_group_size()));
     const u32 global = ((n + wg - 1) / wg) * wg;
@@ -127,20 +155,6 @@ inline Samples run_sample_light(const ClContext &ctx, Probe &p, u32 n, u32 seed)
     ctx.queue.enqueueReadBuffer(bp, CL_TRUE, 0, sizeof(float4) * n, s.power.data());
     return s;
 }
-
-f32 dot3(const float4 &a, const float4 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-
-bool same_dir(const float4 &a, const float4 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
-
-f32 rel_err(const float4 &v, const float4 &ex) {
-    return std::max({std::abs(v.x - ex.x) / ex.x, std::abs(v.y - ex.y) / ex.y, std::abs(v.z - ex.z) / ex.z});
-}
-
-f32 abs_err(const float4 &v, const float4 &ex) {
-    return std::max({std::abs(v.x - ex.x), std::abs(v.y - ex.y), std::abs(v.z - ex.z)});
-}
-
-float4 normalize(const float4 a) { return vec3_to_float4(glm::normalize(float4_to_vec3(a))); }
 
 TEST_CASE("sample point light", "[sample_light]") {
     REQUIRE_CL_DEVICE();
@@ -324,3 +338,73 @@ TEST_CASE("sample directional light", "[sample_light]") {
     INFO("E[rho^2]=" << sum_rho2 / n << " want=" << 0.5 * r * r << " tol=" << tol);
     CHECK(std::abs(sum_rho2 / n - 0.5 * r * r) <= tol);
 }
+
+TEST_CASE("sample textured light", "[sample_light]") {
+    REQUIRE_CL_DEVICE();
+
+    // both in the plane z = 1 disjoint in x
+    const std::vector<AreaTriangle> tris = {
+        // area 0.5
+        area_tri(float4{{0.0f, 0.0f, 1.0f, 0.0f}}, float4{{1.0f, 0.0f, 1.0f, 0.0f}}, float4{{0.0f, 1.0f, 1.0f, 0.0f}}),
+        // area 4.0
+        area_tri(float4{{3.0f, 0.0f, 1.0f, 0.0f}}, float4{{7.0f, 0.0f, 1.0f, 0.0f}}, float4{{3.0f, 2.0f, 1.0f, 0.0f}}),
+    };
+
+    f32 area[2], total = 0.0f;
+    for (int t = 0; t < 2; t++) {
+        const float4 cr = cross3(tris[t].e1, tris[t].e2);
+        area[t] = 0.5f * std::sqrt(dot3(cr, cr));
+        total += area[t];
+    }
+    REQUIRE(area[0] == Catch::Approx(0.5f).epsilon(1e-6));
+    REQUIRE(area[1] == Catch::Approx(4.0f).epsilon(1e-6));
+
+    Light light{};
+    light.kind = LIGHT_TEXTURED;
+    light.power = float4{{0.7f, 0.5f, 0.3f, 0.0f}};
+    light.aux = float4{{as_float(NO_TEXTURE), as_float(0u), as_float(2u), total}};
+
+    auto probe = make(gpu(), {light}, tris);
+    REQUIRE(probe.n_tris == 2u);
+    REQUIRE(probe.total_lum > 0.0f);
+
+    constexpr u32 n = 1u << 16;
+    auto s = run_sample_light(gpu(), probe, n, 2137);
+    REQUIRE(s.size() == n);
+
+    auto inside = [](const AreaTriangle &t, float4 p) {
+        const f32 ax = p.x - t.v0.x, ay = p.y - t.v0.y;
+        const f32 e2x = t.e2.x - t.e1.x, e2y = t.e2.y - t.e1.y;
+        const f32 d0 = t.e1.x * ay - t.e1.y * ax;
+        const f32 d1 = e2x * (ay - t.e1.y) - e2y * (ax - t.e1.x);
+        const f32 d2 = -t.e2.x * (ay - t.e2.y) + t.e2.y * (ax - t.e2.x);
+        const f32 eps = -1e-3f * std::abs(t.e1.x * t.e2.y - t.e1.y * t.e2.x);
+        return d0 >= eps && d1 >= eps && d2 >= eps;
+    };
+
+    const float4 n_geo{{0.0f, 0.0f, 1.0f, 0.0f}};
+    u32 count[2]{};
+
+    for (u32 i = 0; i < n; i++) {
+        CHECK(dot3(s.dir[i], s.dir[i]) == Catch::Approx(1.0f).epsilon(1e-3));
+        CHECK(dot3(s.dir[i], n_geo) >= -1e-6f);
+
+        CHECK(s.origin[i].z == Catch::Approx(1.0f).margin(1e-3));
+
+        const bool in0 = inside(tris[0], s.origin[i]);
+        const bool in1 = inside(tris[1], s.origin[i]);
+        CHECK((in0 || in1));
+        count[in0 ? 0 : 1]++;
+
+        CHECK(rel_err(s.power[i], light.power) <= 1e-6);
+    }
+
+    // selection proportional to area
+    for (int t = 0; t < 2; t++) {
+        const f32 p = area[t] / total;
+        const f32 tol = 5.0f * std::sqrt(n * p * (1.0f - p));
+        INFO("tri " << t << ": count=" << count[t] << " want=" << p * n << " tol=" << tol);
+        CHECK(std::abs(count[t] - p * n) <= tol);
+    }
+}
+
