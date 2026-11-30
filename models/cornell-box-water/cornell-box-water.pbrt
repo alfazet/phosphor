@@ -167,10 +167,10 @@ NamedMaterial "Water"
 AttributeBegin
     Transform [ 1 0 0 0 0 1.5 0 0 0 0 1 0 0 0 0 1  ]
     Shape "plymesh"
-        "string filename" [ "models/Mesh001.ply" ]
+        "string filename" [ "meshes/Mesh001.ply" ]
 AttributeEnd
 AttributeBegin
     Transform [ 1 0 0 0 0 1.5 0 0 0 0 1 0 0 0 0 1  ]
     Shape "plymesh"
-        "string filename" [ "models/Mesh000.ply" ]
+        "string filename" [ "meshes/Mesh000.ply" ]
 AttributeEnd
