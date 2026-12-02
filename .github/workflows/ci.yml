@@ -1,0 +1,61 @@
+name: phosphor-ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: build and test
+    runs-on: ubuntu-latest
+    env:
+      CCACHE_DIR: /tmp/ccache
+
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v4
+
+      - name: install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ccache \
+            clinfo \
+            cmake \
+            libtbb-dev \
+            ocl-icd-opencl-dev \
+            opencl-headers \
+            pocl-opencl-icd
+
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}-
+            ccache-${{ runner.os }}-
+
+      - name: configure
+        run: |
+          cmake -S . -B build/debug \
+            -DCMAKE_BUILD_TYPE=debug \
+            -DBUILD_TESTING=ON \
+            -DPHOSPHOR_BUILD_DEVICE_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: build
+        run: cmake --build build/debug -j"$(nproc)"
+
+      - name: run unit tests
+        run: ctest --test-dir build/debug -L unit --output-on-failure
+
+      - name: run device tests
+        run: ctest --test-dir build/debug -L device --output-on-failure
