@@ -14,7 +14,7 @@ jobs:
     name: build and test
     runs-on: ubuntu-latest
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_DIR: /tmp/ccache
 
     steps:
       - name: checkout repository
@@ -59,4 +59,3 @@ jobs:
 
       - name: run device tests
         run: ctest --test-dir build/debug -L device --output-on-failure
-
