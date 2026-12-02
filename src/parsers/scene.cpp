@@ -153,25 +153,27 @@ static void parse_light(const aiLight *ai_light, SceneData &out_scene, mat4 glob
         vec3(global_transform * vec4(ai_light->mPosition.x, ai_light->mPosition.y, ai_light->mPosition.z, 1.0f));
     mat3 global_rotation(global_transform);
 
-    // glTF stores luminous intensity (in candelas = lumen / steradian)
-    vec3 lum_intensity = vec3(ai_light->mColorDiffuse.r, ai_light->mColorDiffuse.g, ai_light->mColorDiffuse.b);
-    // the conversion is done so that every light stores its total power emitted over all directions (in watts)
-    // first multiply by 4pi to get luminous flux (flux = intensity per unit angle * the angle of the entire sphere),
-    // then divide by the constant to adjust for the fact that only a part of the spectrum is visible
-    vec3 power = lum_intensity * (4.0f * PI) / LUMINOUS_EFFICACY;
+    // glTF stores luminous intensity (cd = lm/sr) for point/spot lights
+    // and illuminance (lux = lm/m^2) for directional lights
+    vec3 lum_value = vec3(ai_light->mColorDiffuse.r, ai_light->mColorDiffuse.g, ai_light->mColorDiffuse.b);
+    vec3 radiant_value = lum_value / LUMINOUS_EFFICACY;
 
     if (ai_light->mType == aiLightSource_POINT) {
+        // point lights store the total power emitted over the full sphere (watts)
+        vec3 power = radiant_value * (4.0f * PI);
         out_scene.lights.push_back(make_point_light(position, power));
     } else if (ai_light->mType == aiLightSource_SPOT) {
         f32 inner = ai_light->mAngleInnerCone;
         f32 outer = ai_light->mAngleOuterCone;
         vec3 dir = glm::normalize(global_rotation *
                                   vec3(ai_light->mDirection.x, ai_light->mDirection.y, ai_light->mDirection.z));
-        out_scene.lights.push_back(make_spot_light(position, power, dir, inner, outer));
+        // spot lights store the peak radiant intensity (W/sr)
+        out_scene.lights.push_back(make_spot_light(position, radiant_value, dir, inner, outer));
     } else if (ai_light->mType == aiLightSource_DIRECTIONAL) {
         vec3 dir = glm::normalize(global_rotation *
                                   vec3(ai_light->mDirection.x, ai_light->mDirection.y, ai_light->mDirection.z));
-        out_scene.lights.push_back(make_directional_light(dir, power));
+        // directional lights store irradiance (W/m^2)
+        out_scene.lights.push_back(make_directional_light(dir, radiant_value));
     } else {
         LOG_WARN("scene contains an unsupported light type: {}", static_cast<i32>(ai_light->mType));
     }

@@ -160,18 +160,17 @@ TEST_CASE("sample point light", "[sample_light]") {
     REQUIRE_CL_DEVICE();
 
     const float4 l_pos{{0.0f, 2.0f, 0.0f, 0.0f}};
-    const float4 l_intensity{{0.5f, 0.25f, 0.125f, 0.0f}};
-    const float4 ex_power{{4.0f * PI * l_intensity.x, 4.0f * PI * l_intensity.y, 4.0f * PI * l_intensity.z}};
+    const float4 l_flux{{0.5f, 0.25f, 0.125f, 0.0f}};
 
     Light light{};
     light.kind = LIGHT_POINT;
     light.position = l_pos;
-    light.power = l_intensity;
+    light.power = l_flux;
 
     auto probe = make(gpu(), {light});
     REQUIRE(probe.n_lights == 1u);
 
-    SECTION("per-sample power = 4pi * intensity") {
+    SECTION("per-sample power = total flux") {
         constexpr u32 n_samples = 4096;
         auto s = run_sample_light(gpu(), probe, n_samples, 2137);
         REQUIRE(s.size() == n_samples);
@@ -184,14 +183,14 @@ TEST_CASE("sample point light", "[sample_light]") {
                                        std::abs(s.origin[i].z - l_pos.z)});
             CHECK(origin_dev <= 1e-6);
 
-            CHECK(rel_err(s.power[i], ex_power) <= 1e-6);
+            CHECK(rel_err(s.power[i], l_flux) <= 1e-6);
 
             if (i > 0)
                 CHECK(!same_dir(s.dir[i], s.dir[0]));
         }
     }
 
-    SECTION("mean of per-sample power = total flux 4pi * intensity") {
+    SECTION("mean of per-sample power = total flux") {
         const u32 n_samples = GENERATE(1u << 10, 1u << 16);
 
         auto s = run_sample_light(gpu(), probe, n_samples, 2137);
@@ -205,7 +204,7 @@ TEST_CASE("sample point light", "[sample_light]") {
             sum[3] += s.power[i].w;
         }
 
-        const f32 want[3] = {ex_power.x, ex_power.y, ex_power.z};
+        const f32 want[3] = {l_flux.x, l_flux.y, l_flux.z};
         for (u32 c = 0; c < 3; c++) {
             const f32 mean = sum[c] / n_samples;
             INFO("channel " << c << ": mean=" << mean << " want=" << want[c]);

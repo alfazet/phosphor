@@ -141,7 +141,7 @@ static inline u32 select_light(RngState *rng, __global const f32 *pref_sum, u32 
 static inline void sample_point_light(RngState *rng, Light *light, float4 *origin, float4 *dir, float4 *power) {
     *origin = light->position;
     *dir = random_unit_vector(rng);
-    *power = light->power * (4.0f * PI);
+    *power = light->power;
 }
 
 static inline void sample_spot_light(RngState *rng, Light *light, float4 *origin, float4 *dir, float4 *power) {
@@ -256,15 +256,15 @@ sample_light_fragment(RngState *rng, float4 pos, float4 normal, __global const L
         if (n_dot_dir <= 0.0f)
             return false;
 
-        f32 cone_factor = 1.0f;
-        if (light.kind == LIGHT_SPOT) {
+        if (light.kind == LIGHT_POINT) {
+            radiance = flux * n_dot_dir / (4.0f * PI * dist_sq);
+        } else { // LIGHT_SPOT
             f32 cos_dir = dot(-dir, normalize(light.direction));
-            cone_factor = spotlight_falloff(cos_dir, cos(light.aux.x), cos(light.aux.y));
+            f32 cone_factor = spotlight_falloff(cos_dir, cos(light.aux.x), cos(light.aux.y));
             if (cone_factor < EPS)
                 return false;
+            radiance = flux * cone_factor * n_dot_dir / dist_sq;
         }
-        radiance = flux * cone_factor * n_dot_dir / dist_sq;
-
     } else if (light.kind == LIGHT_DIRECTIONAL) {
         dir = normalize(-light.direction);
         dist = INF;
