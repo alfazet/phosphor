@@ -45,4 +45,3 @@ cmake --build "$BUILD_DIR" -j$(nproc)
 if [[ -n "$TEST_SCOPE" ]]; then
     ctest --test-dir "$BUILD_DIR" -L "$LABELS" --output-on-failure
 fi
-
