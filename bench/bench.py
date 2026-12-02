@@ -93,17 +93,18 @@ def render(cfg, glb, seed, out_dir, suite_args):
         return None, f"missing {png.name}", t0, t1, t2
     return png, "", t0, t1, t2
 
-
 def find_models(cfg, only=None, exclude=None):
     root = Path(cfg["models_dir"])
     if not root.exists():
         return []
+    listed = {s["name"] for s in cfg.get("scenes", []) if "name" in s}
     return [
         d
         for d in sorted(root.iterdir())
         if d.is_dir()
-        and (not only or (d.name in only))
-        and (not exclude or (d.name not in exclude))
+        and (not listed or d.name in listed)
+        and (not only or d.name in only)
+        and (not exclude or d.name not in exclude)
     ]
 
 
