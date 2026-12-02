@@ -9,3 +9,6 @@ phosphor_output_*/
 *.log
 bench/runs/
 __pycache__/
+
+.pbrt_geometry/
+.pbrt_textures/
