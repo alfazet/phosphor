@@ -7,7 +7,7 @@
 __kernel __attribute__((reqd_work_group_size(SCAN_WG_SIZE, 1, 1))) void
 scan_small_chunks(__global const u32 *cell_counts, const u32 n_cells, __global u32 *cell_start,
                   __global u32 *chunk_sums) {
-    __local u32 sh_tile[SCAN_CHUNK_SIZE];
+    __local u32 sh_tile[SCAN_CHUNK_SIZE + SCAN_CHUNK_SIZE / SH_MEM_BANKS];
     __local u32 sh_thread_sums[SCAN_WG_SIZE];
 
     u32 wg_id = get_group_id(0);

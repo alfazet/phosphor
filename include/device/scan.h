@@ -6,6 +6,8 @@
 #include "common/constants.h"
 #include "common/typedefs.h"
 
+#define TILE_IDX(i) ((i) + ((i) / SH_MEM_BANKS))
+
 // runs an exclusive scan over `n_elements` starting at `input_offset` in `input`
 // and writes the scanned values to `output` starting at `output_offset`
 //
@@ -17,15 +19,15 @@ inline u32 scan_workgroup_chunk(__global const u32 *input, u32 input_offset, u32
     for (u32 i = 0; i < SCAN_ELEMENTS_PER_THREAD; i++) {
         u32 local_idx = local_tid + i * SCAN_WG_SIZE;
         u32 global_idx = input_offset + local_idx;
-        sh_tile[local_idx] = (global_idx < n_elements) ? input[global_idx] : 0;
+        sh_tile[TILE_IDX(local_idx)] = (global_idx < n_elements) ? input[global_idx] : 0;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
     u32 start_idx = local_tid * SCAN_ELEMENTS_PER_THREAD;
     u32 sum = 0;
     for (u32 i = 0; i < SCAN_ELEMENTS_PER_THREAD; i++) {
-        u32 prev = sh_tile[start_idx + i];
-        sh_tile[start_idx + i] = sum;
+        u32 prev = sh_tile[TILE_IDX(start_idx + i)];
+        sh_tile[TILE_IDX(start_idx + i)] = sum;
         sum += prev;
     }
     sh_thread_sums[local_tid] = sum;
@@ -40,14 +42,14 @@ inline u32 scan_workgroup_chunk(__global const u32 *input, u32 input_offset, u32
 
     u32 offset = (local_tid > 0) ? sh_thread_sums[local_tid - 1] : 0;
     for (u32 i = 0; i < SCAN_ELEMENTS_PER_THREAD; i++)
-        sh_tile[start_idx + i] += offset;
+        sh_tile[TILE_IDX(start_idx + i)] += offset;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (u32 i = 0; i < SCAN_ELEMENTS_PER_THREAD; i++) {
         u32 local_idx = local_tid + i * SCAN_WG_SIZE;
         u32 global_idx = input_offset + local_idx;
         if (global_idx < n_elements)
-            output[global_idx] = sh_tile[local_idx];
+            output[global_idx] = sh_tile[TILE_IDX(local_idx)];
     }
 
     return sh_thread_sums[SCAN_WG_SIZE - 1];

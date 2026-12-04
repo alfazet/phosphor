@@ -3,6 +3,7 @@
 
 #define GPU_ALIGN __attribute__((aligned(16)))
 
+#define SH_MEM_BANKS 32u
 #define SCAN_WG_SIZE 256u
 #define SCAN_ELEMENTS_PER_THREAD 16u
 #define SCAN_CHUNK_SIZE                                                                                                \
