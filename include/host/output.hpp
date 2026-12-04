@@ -12,21 +12,18 @@
 #include <thread>
 #include <vector>
 
-struct RenderSize {
-    u32 width;
-    u32 height;
-    f32 aspect;
-};
-
 struct WriteJob {
     std::filesystem::path path;
     u32 width;
     u32 height;
+    f32 exposure;
+    bool tonemap;
+    std::vector<float4> flux;
+    std::vector<float4> total_radiance;
+    u64 total_photons;
+    u32 sppm_rounds;
     std::string metadata;
-    std::vector<u8> ldr;
 };
-
-RenderSize resolve_render_size(const ArgsList &args, f32 base_aspect);
 
 class ImageWriter {
   public:
@@ -35,8 +32,8 @@ class ImageWriter {
     ~ImageWriter();
 
     void submit(const std::filesystem::path &path, u32 width, u32 height, f32 exposure, bool tonemap,
-                const std::vector<float4> &flux, const std::vector<float4> &total_radiance, u64 total_photons,
-                u32 sppm_rounds, const std::string &metadata);
+                std::vector<float4> flux, std::vector<float4> total_radiance, u64 total_photons, u32 sppm_rounds,
+                const std::string &metadata);
 
     void flush();
 

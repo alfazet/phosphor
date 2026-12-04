@@ -17,14 +17,21 @@ tests (omit to build only):
 EOF
 }
 
-while (( $# )); do
-    arg=$1; shift
+while (($#)); do
+    arg=$1
+    shift
     case "$arg" in
-        r|-r|--release) BUILD_TYPE="release" ;;
-        t|-t|--test)
-            if [[ ${1:-} && $1 != -* ]]; then TEST_SCOPE="$1"; shift
-            else TEST_SCOPE="all"; fi ;;
-        *) usage >&2; exit 1 ;;
+    r | -r | --release) BUILD_TYPE="release" ;;
+    t | -t | --test)
+        if [[ ${1:-} && $1 != -* ]]; then
+            TEST_SCOPE="$1"
+            shift
+        else TEST_SCOPE="all"; fi
+        ;;
+    *)
+        usage >&2
+        exit 1
+        ;;
     esac
 done
 
@@ -32,9 +39,9 @@ BUILD_DIR="build/${BUILD_TYPE}"
 mkdir -p "$BUILD_DIR"
 
 case "$TEST_SCOPE" in
-    ""|all) LABELS='unit|device' ;;
-    unit)   LABELS='unit' ;;
-    device) LABELS='device' ;;
+"" | all) LABELS='unit|device' ;;
+unit) LABELS='unit' ;;
+device) LABELS='device' ;;
 esac
 
 cmake -S . -B "$BUILD_DIR" \

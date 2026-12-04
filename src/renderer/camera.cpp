@@ -15,11 +15,11 @@ Camera::Camera(vec3 position, vec3 look_at, vec3 up, f32 hfov_deg, f32 aspect) {
 void Camera::focus(f32 defocus_angle, f32 focus_distance) {
     this->defocus_angle = defocus_angle;
     this->focus_distance = focus_distance;
+    this->recalculate();
+
     f32 defocus_radius = focus_distance * std::tan(glm::radians(defocus_angle / 2.0f));
     this->defocus_disk_u = this->u * defocus_radius;
     this->defocus_disk_v = this->v * defocus_radius;
-
-    this->recalculate();
 }
 
 void Camera::recalculate() {
@@ -53,4 +53,30 @@ CameraParams Camera::to_params() const {
     p.focus_distance = this->focus_distance;
 
     return p;
+}
+
+RenderSize resolve_render_size(const ArgsList &args, f32 base_aspect) {
+    ASSERT(base_aspect > 0.0f, "base aspect must be positive");
+
+    bool has_w = args.was_provided("-w");
+    bool has_h = args.was_provided("-h");
+    u32 width = args.width;
+    u32 height = args.height;
+
+    if ((has_w && has_h) || (!has_w && !has_h)) {
+        f32 aspect = static_cast<f32>(width) / static_cast<f32>(height);
+        f32 rel_diff = std::abs(aspect - base_aspect) / base_aspect;
+        if (rel_diff > 0.1f)
+            LOG_WARN("output aspect {:.3f} ({}x{}) differs from the camera's aspect {:.3f}", aspect, width, height,
+                     base_aspect);
+        return {args.width, args.height, aspect};
+    }
+
+    if (has_w) {
+        height = std::max(1u, static_cast<u32>(std::lround(width / base_aspect)));
+        return {width, height, base_aspect};
+    }
+    width = std::max(1u, static_cast<u32>(std::lround(height * base_aspect)));
+
+    return {width, height, base_aspect};
 }

@@ -54,11 +54,10 @@ class ConsoleSink : public Sink {
             return;
         }
 
-        std::fwrite(msg.data(), 1, 0, stdout);
         std::fwrite(level_to_color(*level), 1, std::strlen(level_to_color(*level)), stdout);
         std::fwrite(msg.data(), 1, close + 1, stdout);
         std::fwrite(reset_color, 1, std::strlen(reset_color), stdout);
-        std::fwrite(msg.data() + close + 1, 1, msg.size() - close, stdout);
+        std::fwrite(msg.data() + close + 1, 1, msg.size() - close - 1, stdout);
     }
 
     void flush() override {
@@ -144,7 +143,7 @@ class Logger {
             return;
         }
 
-        if (auto *multi = dynamic_cast<MultiSink *>(sink.get())) {
+        if (auto *multi = dynamic_cast<MultiSink *>(sink_.get())) {
             multi->add(std::move(sink));
             return;
         }
@@ -182,7 +181,10 @@ class Logger {
         log(Level::Fatal, loc, "assertion '{}' failed: {}", condition, message);
     }
 
-    void flush() { sink_->flush(); }
+    void flush() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sink_->flush();
+    }
 
   private:
     Level min_level_ = Level::Debug;

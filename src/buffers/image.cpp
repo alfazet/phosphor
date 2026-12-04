@@ -1,21 +1,16 @@
 #include "buffers/image.hpp"
-
-static cl::Buffer alloc_and_memset(ClContext &ctx, u8 data, u32 count, u32 item_size) {
-    cl::Buffer buf(ctx.context, CL_MEM_READ_WRITE, count * item_size);
-    ctx.queue.enqueueFillBuffer(buf, data, 0, count * item_size);
-    ctx.queue.finish();
-
-    return buf;
-}
+#include "buffers/utils.hpp"
 
 void ImageBuffers::alloc(ClContext &ctx) {
-    this->d_hp_pos = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_hp_normal = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_hp_throughput = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_hp_base_color = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_hp_direct = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_hp_emission = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_flux = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
-    this->d_photon_weight = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(f32));
-    this->d_radiance = alloc_and_memset(ctx, 0, this->n_pixels, sizeof(float4));
+    this->d_hit_point_pos = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_hit_point_normal = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_hit_point_throughput = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_hit_point_albedo_occ = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_hit_point_direct = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_hit_point_emission = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_hit_point_valid = alloc_zeroed_buffer<u8>(ctx, this->n_pixels);
+    this->d_accumulated_flux = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    this->d_sppm_photon_count = alloc_zeroed_buffer<f32>(ctx, this->n_pixels);
+    this->d_radiance = alloc_zeroed_buffer<float4>(ctx, this->n_pixels);
+    ctx.queue.finish();
 }

@@ -4,75 +4,68 @@
 
 __kernel void gather_flux(
     // hit point and per-pixel state
-    __global const float4 *hp_pos, __global const float4 *hp_normal, __global const float4 *hp_throughput,
-    __global const float4 *hp_base_color, __global const float4 *hp_direct, __global const float4 *hp_emission,
-    const u32 n_pixels,
+    __global const float4 *hit_point_pos, __global const float4 *hit_point_normal,
+    __global const float4 *hit_point_throughput, __global const float4 *hit_point_albedo_occ,
+    __global const float4 *hit_point_direct, __global const float4 *hit_point_emission,
+    __global const u8 *hit_point_valid, const u32 n_pixels,
 
-    // photon map buffers
-    __global const float4 *photon_pos, __global const u32 *photon_power, __global const u32 *photon_dir,
-    const u32 n_photons,
+    // sorted photon map buffers
+    __global const float4 *sorted_photon_pos, __global const u32 *sorted_photon_power,
+    __global const u32 *sorted_photon_dir, const u32 n_photons,
 
     // spatial hash
-    __global const u32 *cell_start, __global const u32 *cell_end, const PhotonHashData data,
+    __global const u32 *cell_start, __global const u32 *cell_end, const SpatialHashGrid grid,
 
     // sppm params
     const f32 sppm_alpha,
 
     // output
-    __global float4 *flux, __global f32 *photon_weight, __global float4 *radiance) {
+    __global float4 *accumulated_flux, __global f32 *sppm_photon_count, __global float4 *radiance) {
 
     u32 tid = get_global_id(0);
     if (tid >= n_pixels)
         return;
 
-    float4 gathered_emission = hp_emission[tid];
+    float4 gathered_emission = hit_point_emission[tid];
     float4 radiance_so_far = radiance[tid];
 
-    float4 r;
-    r.x = gathered_emission.x;
-    r.y = gathered_emission.y;
-    r.z = gathered_emission.z;
-    r.w = 0.0f;
-    if (gathered_emission.w == 0.0f) {
+    float4 r = (float4)(gathered_emission.xyz, 0.0f);
+    if (!hit_point_valid[tid]) {
         radiance[tid] = radiance_so_far + r;
         return;
     }
 
-    float4 direct = hp_direct[tid];
-    r.x += direct.x;
-    r.y += direct.y;
-    r.z += direct.z;
+    float4 direct = hit_point_direct[tid];
+    r.xyz += direct.xyz;
     radiance[tid] = radiance_so_far + r;
 
-    float4 flux_so_far = flux[tid];
-    f32 photon_weight_so_far = photon_weight[tid];
-    f32 r_sq = flux_so_far.w;
-    // first round has the initial search radius taken from cell size
-    if (r_sq < EPS) {
-        f32 half_cx = data.cell_sizes.x * 0.5f;
-        f32 half_cy = data.cell_sizes.y * 0.5f;
-        f32 half_cz = data.cell_sizes.z * 0.5f;
-        r_sq = half_cx * half_cx + half_cy * half_cy + half_cz * half_cz;
-    }
+    if (n_photons == 0)
+        return;
+
+    float4 flux_and_r_sq = accumulated_flux[tid];
+    f32 photon_count_so_far = sppm_photon_count[tid];
+    f32 r_sq = flux_and_r_sq.w;
+    if (r_sq <= 0.0f)
+        return;
 
     float4 new_flux = BLACK;
-    f32 max_dist_sq = 0.0f;
-    f32 found = 0.0f; // called `M` in the paper
+    f32 kernel_weight_sum = 0.0f; // `M` in the SPPM paper
 
-    gather_photon_flux(hp_pos[tid], hp_normal[tid], data, cell_start, cell_end, photon_pos, photon_power, photon_dir,
-                       r_sq, &new_flux, &found, &max_dist_sq);
+    gather_photon_flux(hit_point_pos[tid], hit_point_normal[tid], grid, cell_start, cell_end, sorted_photon_pos,
+                       sorted_photon_power, sorted_photon_dir, r_sq, &new_flux, &kernel_weight_sum);
 
     // SPPM update
-    if (found > 0.0f) {
-        f32 new_photon_weight = photon_weight_so_far + sppm_alpha * found;
-        f32 ratio = new_photon_weight / (photon_weight_so_far + found);
+    if (kernel_weight_sum > 0.0f) {
+        f32 new_photon_count = photon_count_so_far + sppm_alpha * kernel_weight_sum;
+        f32 ratio = new_photon_count / (photon_count_so_far + kernel_weight_sum);
         f32 new_radius_sq = r_sq * ratio;
 
-        float4 albedo = hp_base_color[tid];
-        float4 contribution = hp_throughput[tid] * (albedo / PI) * new_flux;
+        float4 albedo_occ = hit_point_albedo_occ[tid];
+        float4 albedo = (float4)(albedo_occ.xyz, 0.0f);
+        float4 contribution = hit_point_throughput[tid] * (albedo / PI) * new_flux * albedo_occ.w;
 
-        float4 temp = (flux_so_far + contribution) * ratio;
-        flux[tid] = (float4)(temp.xyz, new_radius_sq);
-        photon_weight[tid] = new_photon_weight;
+        float4 updated_flux = (flux_and_r_sq + contribution) * ratio;
+        accumulated_flux[tid] = (float4)(updated_flux.xyz, new_radius_sq);
+        sppm_photon_count[tid] = new_photon_count;
     }
 }

@@ -17,6 +17,8 @@ void SceneData::build_lum_pref_sum() {
     f32 running = 0.0f;
     for (const auto &l : this->lights) {
         f32 lum = l.power.x * 0.2126f + l.power.y * 0.7152f + l.power.z * 0.0722f;
+        if (l.kind == LIGHT_SPOT)
+            lum *= 2.0f * static_cast<f32>(PI) * (1.0f - l.aux.y);
         running += std::max(lum, 0.0f);
         this->lum_pref_sum.push_back(running);
     }

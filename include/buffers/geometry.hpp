@@ -18,6 +18,7 @@ struct GeometryBuffers {
     cl::Buffer d_etri_normals;
     cl::Buffer d_etri_uvs;
     cl::Buffer d_etri_mat_index;
+    cl::Buffer d_etri_area_cdf;
     u32 n_e_triangles = 0;
 
     cl::Buffer d_bvh_nodes;

@@ -6,14 +6,15 @@
 #include "host/opencl_ctx.hpp"
 
 struct ImageBuffers {
-    cl::Buffer d_hp_pos;
-    cl::Buffer d_hp_normal;
-    cl::Buffer d_hp_throughput;
-    cl::Buffer d_hp_base_color;
-    cl::Buffer d_hp_direct;
-    cl::Buffer d_hp_emission;
-    cl::Buffer d_flux; // .w contains the radius of the sphere in which the photons were located
-    cl::Buffer d_photon_weight;
+    cl::Buffer d_hit_point_pos;
+    cl::Buffer d_hit_point_normal;
+    cl::Buffer d_hit_point_throughput;
+    cl::Buffer d_hit_point_albedo_occ;
+    cl::Buffer d_hit_point_direct;
+    cl::Buffer d_hit_point_emission;
+    cl::Buffer d_hit_point_valid;
+    cl::Buffer d_accumulated_flux; // .rgb = accumulated indirect flux, .w = squared search radius
+    cl::Buffer d_sppm_photon_count;
     cl::Buffer d_radiance;
 
     CameraParams camera{};

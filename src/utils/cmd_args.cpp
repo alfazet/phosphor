@@ -2,6 +2,8 @@
 #include "common/typedefs.h"
 #include "host/logger.hpp"
 
+#include <cctype>
+#include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <stdexcept>
@@ -20,9 +22,12 @@ u32 parse_u32(const char *s, const char *arg_name) {
 }
 
 f32 parse_f32(const char *s, const char *arg_name) {
+    if (!s || *s == '\0' || std::isspace(static_cast<unsigned char>(*s))) {
+        throw InvalidValueError(std::string(arg_name));
+    }
     char *end = nullptr;
     f32 x = std::strtof(s, &end);
-    if (*end != '\0') {
+    if (end == s || *end != '\0' || !std::isfinite(x)) {
         throw InvalidValueError(std::string(arg_name));
     }
 
@@ -60,6 +65,19 @@ auto f32_non_neg() {
     };
 }
 
+auto f32_range(f32 min, f32 max, bool inclusive_min = true) {
+    return [min, max, inclusive_min](const char *s, const char *arg_name) {
+        f32 value = parse_f32(s, arg_name);
+        bool below = inclusive_min ? (value < min) : (value <= min);
+        if (below || value > max) {
+            throw InvalidValueError(std::string(arg_name) + " (expected " + (inclusive_min ? "[" : "(") +
+                                    std::to_string(min) + ", " + std::to_string(max) + "])");
+        }
+
+        return value;
+    };
+}
+
 using ParserFn = void (ArgParser::*)(ArgsList &);
 std::unordered_map<std::string, ParserFn> ArgParser::flag_parsers = {
 #define X(flag, field, type, parser, default_val, help) {flag, &ArgParser::parse_##field},
@@ -71,13 +89,16 @@ std::unordered_map<std::string, ParserFn> ArgParser::flag_parsers = {
     void ArgParser::parse_##field(ArgsList &list) {                                                                    \
         if constexpr (std::is_same_v<type, bool>) {                                                                    \
             list.field = true;                                                                                         \
+            list.provided_flags.insert(flag);                                                                          \
             this->arg_i--; /* no value follows */                                                                      \
-        } else if (this->arg_i >= this->n_args) {                                                                      \
-            this->print_help();                                                                                        \
-            throw std::runtime_error("expected a string value for " #field);                                           \
+            return;                                                                                                    \
+        } else {                                                                                                       \
+            if (this->arg_i >= this->n_args) {                                                                         \
+                throw MissingValueError(flag);                                                                         \
+            }                                                                                                          \
+            list.field = parser(this->values[this->arg_i], #field);                                                    \
+            list.provided_flags.insert(flag);                                                                          \
         }                                                                                                              \
-        list.field = parser(this->values[this->arg_i], #field);                                                        \
-        list.provided_flags.insert(flag);                                                                              \
     }
 ARG_TABLE(X)
 #undef X

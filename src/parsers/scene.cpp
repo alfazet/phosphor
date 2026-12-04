@@ -6,6 +6,7 @@
 #include "host/parsers/material.hpp"
 #include "host/parsers/texture.hpp"
 
+#include <array>
 #include <assimp/Importer.hpp>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
@@ -33,101 +34,143 @@ static inline mat4 mat4_assimp_to_glm(const aiMatrix4x4 &from) {
     return to;
 }
 
-static void parse_mesh(aiMesh *ai_mesh, const aiScene *ai_scene, SceneData &out_scene, mat4 global_transform) {
+static vec3 resolve_fallback_tangent(const mat3 &tangent_matrix) {
+    vec3 raw = tangent_matrix * vec3(1.0f, 0.0f, 0.0f);
+    return (glm::length(raw) > EPS) ? glm::normalize(raw) : vec3(1.0f, 0.0f, 0.0f);
+}
+
+static std::array<vec3, 3> compute_face_normals(const aiMesh *ai_mesh, const aiFace &face, const mat3 &normal_matrix,
+                                                const vec3 &p0, const vec3 &p1, const vec3 &p2) {
+    if (!ai_mesh->HasNormals()) {
+        vec3 face_normal = glm::normalize(glm::cross(p1 - p0, p2 - p0));
+        return {face_normal, face_normal, face_normal};
+    }
+
+    std::array<vec3, 3> normals{};
+    for (u32 k = 0; k < 3; k++) {
+        aiVector3D an = ai_mesh->mNormals[face.mIndices[k]];
+        normals[k] = glm::normalize(normal_matrix * vec3(an.x, an.y, an.z));
+    }
+
+    return normals;
+}
+
+static std::array<float4, 3> compute_face_tangents(const aiMesh *ai_mesh, const aiFace &face,
+                                                   const mat3 &tangent_matrix, const std::array<vec3, 3> &pos,
+                                                   const std::array<vec2, 3> &uv, const std::array<vec3, 3> &normals) {
+    if (ai_mesh->mTangents) {
+        std::array<float4, 3> tangents{};
+        for (u32 k = 0; k < 3; k++) {
+            u32 v_idx = face.mIndices[k];
+            aiVector3D at = ai_mesh->mTangents[v_idx];
+            vec3 raw_t = tangent_matrix * vec3(at.x, at.y, at.z);
+            vec3 t = (glm::length(raw_t) > EPS) ? glm::normalize(raw_t) : resolve_fallback_tangent(tangent_matrix);
+            f32 sign = 1.0f;
+            if (ai_mesh->mBitangents) {
+                aiVector3D ab = ai_mesh->mBitangents[v_idx];
+                vec3 raw_b = tangent_matrix * vec3(ab.x, ab.y, ab.z);
+                if (glm::length(raw_b) > EPS)
+                    sign = (glm::dot(glm::cross(normals[k], t), raw_b) < 0.0f) ? -1.0f : 1.0f;
+            }
+            tangents[k] = float4{{t.x, t.y, t.z, sign}};
+        }
+        return tangents;
+    }
+
+    vec3 edge1 = pos[1] - pos[0], edge2 = pos[2] - pos[0];
+    vec2 duv1 = uv[1] - uv[0], duv2 = uv[2] - uv[0];
+    f32 det = duv1.x * duv2.y - duv2.x * duv1.y;
+    vec3 face_tangent = resolve_fallback_tangent(tangent_matrix);
+    f32 sign = 1.0f;
+    if (glm::abs(det) >= EPS) {
+        f32 inv_det = 1.0f / det;
+        vec3 raw_t = inv_det * (duv2.y * edge1 - duv1.y * edge2);
+        vec3 raw_b = inv_det * (-duv2.x * edge1 + duv1.x * edge2);
+        if (glm::length(raw_t) > EPS) {
+            face_tangent = glm::normalize(raw_t);
+            if (glm::length(raw_b) > EPS)
+                sign = (glm::dot(glm::cross(normals[0], face_tangent), raw_b) < 0.0f) ? -1.0f : 1.0f;
+        }
+    }
+
+    float4 packed{{face_tangent.x, face_tangent.y, face_tangent.z, sign}};
+    return {packed, packed, packed};
+}
+
+static void append_mesh_triangles(aiMesh *ai_mesh, u32 mat_index, const mat4 &global_transform, SceneData &out_scene) {
     mat3 normal_matrix = glm::transpose(glm::inverse(mat3(global_transform)));
+    mat3 tangent_matrix = mat3(global_transform);
 
-    std::optional<vec3> emissive;
-    u32 mat_index = parse_material(ai_scene, ai_mesh, out_scene, emissive);
-
-    u32 triangle_start = static_cast<u32>(out_scene.triangles.size());
     for (u32 f = 0; f < ai_mesh->mNumFaces; f++) {
         aiFace face = ai_mesh->mFaces[f];
-        aiVector3D v0 = ai_mesh->mVertices[face.mIndices[0]];
-        aiVector3D v1 = ai_mesh->mVertices[face.mIndices[1]];
-        aiVector3D v2 = ai_mesh->mVertices[face.mIndices[2]];
-        vec3 p0 = vec3(global_transform * vec4(v0.x, v0.y, v0.z, 1.0f));
-        vec3 p1 = vec3(global_transform * vec4(v1.x, v1.y, v1.z, 1.0f));
-        vec3 p2 = vec3(global_transform * vec4(v2.x, v2.y, v2.z, 1.0f));
+        if (face.mNumIndices != 3)
+            continue;
 
-        vec2 uv0(0.0f), uv1(0.0f), uv2(0.0f);
-        if (ai_mesh->mTextureCoords[0]) {
-            aiVector3D t0 = ai_mesh->mTextureCoords[0][face.mIndices[0]];
-            aiVector3D t1 = ai_mesh->mTextureCoords[0][face.mIndices[1]];
-            aiVector3D t2 = ai_mesh->mTextureCoords[0][face.mIndices[2]];
-            uv0 = vec2(t0.x, t0.y);
-            uv1 = vec2(t1.x, t1.y);
-            uv2 = vec2(t2.x, t2.y);
-        }
-
-        vec3 n0, n1, n2;
-        if (ai_mesh->HasNormals()) {
-            aiVector3D an0 = ai_mesh->mNormals[face.mIndices[0]];
-            aiVector3D an1 = ai_mesh->mNormals[face.mIndices[1]];
-            aiVector3D an2 = ai_mesh->mNormals[face.mIndices[2]];
-            n0 = glm::normalize(normal_matrix * vec3(an0.x, an0.y, an0.z));
-            n1 = glm::normalize(normal_matrix * vec3(an1.x, an1.y, an1.z));
-            n2 = glm::normalize(normal_matrix * vec3(an2.x, an2.y, an2.z));
-        } else {
-            vec3 face_normal = glm::normalize(glm::cross(p1 - p0, p2 - p0));
-            n0 = n1 = n2 = face_normal;
-        }
-
-        vec3 t0, t1, t2;
-        if (ai_mesh->mTangents) {
-            aiVector3D at0 = ai_mesh->mTangents[face.mIndices[0]];
-            aiVector3D at1 = ai_mesh->mTangents[face.mIndices[1]];
-            aiVector3D at2 = ai_mesh->mTangents[face.mIndices[2]];
-            t0 = glm::normalize(normal_matrix * vec3(at0.x, at0.y, at0.z));
-            t1 = glm::normalize(normal_matrix * vec3(at1.x, at1.y, at1.z));
-            t2 = glm::normalize(normal_matrix * vec3(at2.x, at2.y, at2.z));
-        } else {
-            vec3 edge1 = p1 - p0, edge2 = p2 - p0;
-            vec2 duv1 = uv1 - uv0, duv2 = uv2 - uv0;
-            f32 det = duv1.x * duv2.y - duv2.x * duv1.y;
-            vec3 face_tangent;
-            if (glm::abs(det) < EPS) {
-                face_tangent = vec3(1, 0, 0);
-            } else {
-                f32 inv_det = 1.0f / det;
-                face_tangent = inv_det * (duv2.y * edge1 - duv1.y * edge2);
+        std::array<vec3, 3> pos{};
+        std::array<vec2, 3> uv{};
+        for (u32 k = 0; k < 3; k++) {
+            u32 v_idx = face.mIndices[k];
+            aiVector3D v = ai_mesh->mVertices[v_idx];
+            pos[k] = vec3(global_transform * vec4(v.x, v.y, v.z, 1.0f));
+            if (ai_mesh->mTextureCoords[0]) {
+                aiVector3D tc = ai_mesh->mTextureCoords[0][v_idx];
+                uv[k] = vec2(tc.x, tc.y);
             }
-            face_tangent = glm::normalize(normal_matrix * face_tangent);
-            t0 = t1 = t2 = face_tangent;
         }
+
+        auto normals = compute_face_normals(ai_mesh, face, normal_matrix, pos[0], pos[1], pos[2]);
+        auto tangents = compute_face_tangents(ai_mesh, face, tangent_matrix, pos, uv, normals);
 
         Triangle tri{};
-        tri.v0 = vec3_to_float4(p0);
-        tri.v1 = vec3_to_float4(p1);
-        tri.v2 = vec3_to_float4(p2);
-        tri.n0 = vec3_to_float4(n0);
-        tri.n1 = vec3_to_float4(n1);
-        tri.n2 = vec3_to_float4(n2);
-        tri.t0 = vec3_to_float4(t0);
-        tri.t1 = vec3_to_float4(t1);
-        tri.t2 = vec3_to_float4(t2);
-        tri.uv0 = vec2_to_float2(uv0);
-        tri.uv1 = vec2_to_float2(uv1);
-        tri.uv2 = vec2_to_float2(uv2);
+        tri.v0 = vec3_to_float4(pos[0]);
+        tri.v1 = vec3_to_float4(pos[1]);
+        tri.v2 = vec3_to_float4(pos[2]);
+        tri.n0 = vec3_to_float4(normals[0]);
+        tri.n1 = vec3_to_float4(normals[1]);
+        tri.n2 = vec3_to_float4(normals[2]);
+        tri.t0 = tangents[0];
+        tri.t1 = tangents[1];
+        tri.t2 = tangents[2];
+        tri.uv0 = vec2_to_float2(uv[0]);
+        tri.uv1 = vec2_to_float2(uv[1]);
+        tri.uv2 = vec2_to_float2(uv[2]);
         tri.mat_index = mat_index;
         out_scene.triangles.push_back(tri);
     }
+}
 
-    u32 triangle_count = static_cast<u32>(out_scene.triangles.size()) - triangle_start;
-    u32 emissive_triangles_start = out_scene.emissive_triangles.size();
-    if (emissive.has_value() && triangle_count > 0) {
-        const Material &m = out_scene.materials[mat_index];
-        f32 total_area = 0.0f;
-        for (u32 j = triangle_start; j < triangle_start + triangle_count; j++) {
-            const Triangle &tri = out_scene.triangles[j];
-            out_scene.emissive_triangles.push_back(tri);
-            vec3 e1(tri.v1.x - tri.v0.x, tri.v1.y - tri.v0.y, tri.v1.z - tri.v0.z);
-            vec3 e2(tri.v2.x - tri.v0.x, tri.v2.y - tri.v0.y, tri.v2.z - tri.v0.z);
-            total_area += 0.5f * glm::length(glm::cross(e1, e2));
-        }
-        vec3 emissive_power = PI * (*emissive) * total_area;
-        out_scene.lights.push_back(
-            make_textured_light(m.emis_index, emissive_triangles_start, triangle_count, emissive_power, total_area));
+static void register_emissive_mesh(u32 mat_index, const vec3 &emissive, u32 triangle_start, u32 triangle_count,
+                                   SceneData &out_scene) {
+    u32 emissive_triangles_start = static_cast<u32>(out_scene.emissive_triangles.size());
+    const Material &m = out_scene.materials[mat_index];
+    f32 total_area = 0.0f;
+
+    for (u32 j = triangle_start; j < triangle_start + triangle_count; j++) {
+        const Triangle &tri = out_scene.triangles[j];
+        out_scene.emissive_triangles.push_back(tri);
+        vec3 e1(tri.v1.x - tri.v0.x, tri.v1.y - tri.v0.y, tri.v1.z - tri.v0.z);
+        vec3 e2(tri.v2.x - tri.v0.x, tri.v2.y - tri.v0.y, tri.v2.z - tri.v0.z);
+        total_area += 0.5f * glm::length(glm::cross(e1, e2));
+        out_scene.emissive_area_cdf.push_back(total_area);
     }
+
+    vec3 emissive_power = PI * emissive * total_area;
+    out_scene.lights.push_back(
+        make_textured_light(m.emis_index, emissive_triangles_start, triangle_count, emissive_power, total_area));
+}
+
+static void parse_mesh(aiMesh *ai_mesh, const aiScene *ai_scene,
+                       const std::vector<GltfSpecularOverride> &specular_overrides, SceneData &out_scene,
+                       MaterialCache &material_cache, mat4 global_transform) {
+    std::optional<vec3> emissive;
+    u32 mat_index = parse_material(ai_scene, ai_mesh, specular_overrides, out_scene, material_cache, emissive);
+
+    u32 triangle_start = static_cast<u32>(out_scene.triangles.size());
+    append_mesh_triangles(ai_mesh, mat_index, global_transform, out_scene);
+    u32 triangle_count = static_cast<u32>(out_scene.triangles.size()) - triangle_start;
+
+    if (emissive.has_value() && triangle_count > 0)
+        register_emissive_mesh(mat_index, *emissive, triangle_start, triangle_count, out_scene);
 }
 
 static void parse_camera(const aiCamera *ai_camera, SceneData &out_scene, mat4 global_transform) {
@@ -141,7 +184,6 @@ static void parse_camera(const aiCamera *ai_camera, SceneData &out_scene, mat4 g
 
     ASSERT(ai_camera->mHorizontalFOV > 0 && ai_camera->mHorizontalFOV < PI,
            "hfov must be between 0 and 180 degrees exclusive");
-    ASSERT(ai_camera->mAspect > 0, "aspect_ratio must be positive");
     f32 fov_h_deg = ai_camera->mHorizontalFOV * (180.0f / static_cast<f32>(PI));
     f32 aspect = ai_camera->mAspect > 0.0f ? ai_camera->mAspect : DEFAULT_CAMERA_ASPECT;
 
@@ -154,7 +196,7 @@ static void parse_light(const aiLight *ai_light, SceneData &out_scene, mat4 glob
     mat3 global_rotation(global_transform);
 
     // glTF stores luminous intensity (cd = lm/sr) for point/spot lights
-    // and illuminance (lux = lm/m^2) for directional lights
+    // and illuminance (lx = lm/m^2) for directional lights
     vec3 lum_value = vec3(ai_light->mColorDiffuse.r, ai_light->mColorDiffuse.g, ai_light->mColorDiffuse.b);
     vec3 radiant_value = lum_value / LUMINOUS_EFFICACY;
 
@@ -167,7 +209,7 @@ static void parse_light(const aiLight *ai_light, SceneData &out_scene, mat4 glob
         f32 outer = ai_light->mAngleOuterCone;
         vec3 dir = glm::normalize(global_rotation *
                                   vec3(ai_light->mDirection.x, ai_light->mDirection.y, ai_light->mDirection.z));
-        // spot lights store the peak radiant intensity (W/sr)
+        // spotlights store the peak radiant intensity (W/sr)
         out_scene.lights.push_back(make_spot_light(position, radiant_value, dir, inner, outer));
     } else if (ai_light->mType == aiLightSource_DIRECTIONAL) {
         vec3 dir = glm::normalize(global_rotation *
@@ -179,7 +221,9 @@ static void parse_light(const aiLight *ai_light, SceneData &out_scene, mat4 glob
     }
 }
 
-static void parse_node(aiNode *ai_node, const aiScene *ai_scene, SceneData &out_scene, mat4 parent_transform) {
+static void parse_node(aiNode *ai_node, const aiScene *ai_scene,
+                       const std::vector<GltfSpecularOverride> &specular_overrides, SceneData &out_scene,
+                       MaterialCache &material_cache, mat4 parent_transform) {
     mat4 local_transform = mat4_assimp_to_glm(ai_node->mTransformation);
     mat4 global_transform = parent_transform * local_transform;
 
@@ -197,15 +241,14 @@ static void parse_node(aiNode *ai_node, const aiScene *ai_scene, SceneData &out_
 
     for (u32 i = 0; i < ai_node->mNumMeshes; i++) {
         aiMesh *ai_mesh = ai_scene->mMeshes[ai_node->mMeshes[i]];
-        parse_mesh(ai_mesh, ai_scene, out_scene, global_transform);
+        parse_mesh(ai_mesh, ai_scene, specular_overrides, out_scene, material_cache, global_transform);
     }
 
     for (u32 i = 0; i < ai_node->mNumChildren; i++)
-        parse_node(ai_node->mChildren[i], ai_scene, out_scene, global_transform);
+        parse_node(ai_node->mChildren[i], ai_scene, specular_overrides, out_scene, material_cache, global_transform);
 }
 
 SceneData read_gltf_scene(const char *file_name) {
-
     SceneData scene{};
     Assimp::Importer importer;
     const aiScene *ai_scene = importer.ReadFile(file_name, aiProcess_Triangulate | aiProcess_JoinIdenticalVertices |
@@ -218,10 +261,13 @@ SceneData read_gltf_scene(const char *file_name) {
 
     std::filesystem::path p(file_name);
     std::string texture_dir = p.parent_path().string();
+    scene.texture_dir = texture_dir;
     parse_textures(ai_scene, scene, texture_dir.c_str());
 
+    MaterialCache material_cache;
+    std::vector<GltfSpecularOverride> specular_overrides = read_gltf_specular_overrides(file_name);
     mat4 identity(1.0f);
-    parse_node(ai_scene->mRootNode, ai_scene, scene, identity);
+    parse_node(ai_scene->mRootNode, ai_scene, specular_overrides, scene, material_cache, identity);
     scene.build_lum_pref_sum();
 
     if (ai_scene->HasCameras() && !scene.cameras.empty()) {

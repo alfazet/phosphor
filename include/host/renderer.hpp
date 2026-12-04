@@ -4,6 +4,7 @@
 #include "buffers/rendering.hpp"
 #include "common/constants.h"
 #include "common/photon_hash.h"
+#include "common/random.h"
 #include "host/cmd_args.hpp"
 #include "host/opencl_ctx.hpp"
 #include "host/output.hpp"
@@ -38,17 +39,17 @@ class Renderer {
     u32 workgroup_size = 0;
 
     RenderSize render_size{};
-    PhotonHashData photon_hash_info{};
+    SpatialHashGrid spatial_hash_grid{};
     u32 bucket_count = 0;
     u32 photon_buf_size = 0;
-    u32 scan_wg_size = SCAN_WG_SIZE;
+    f32 ray_offset = EPS;
 
     RenderingBuffers buffers;
 
-    cl::Buffer d_photon_pos;
-    cl::Buffer d_photon_power;
-    cl::Buffer d_photon_dir;
-    cl::Buffer d_batch_size;
+    cl::Buffer d_unsorted_photon_pos;
+    cl::Buffer d_unsorted_photon_power;
+    cl::Buffer d_unsorted_photon_dir;
+    cl::Buffer d_stored_photon_count;
 
     cl::Buffer d_small_chunk_sums;
     cl::Buffer d_big_chunk_sums;
@@ -60,9 +61,13 @@ class Renderer {
 
     RngState rng{};
 
+    void init_photon_buffers(const BoundingBox &scene_bbox);
+
     void trace_rays(u32 seed);
 
     void emit_photons(u32 seed);
+
+    void exclusive_scan_cell_counts(u32 n_scan_chunks);
 
     void hash_and_sort_photons();
 
