@@ -10,17 +10,17 @@
 #include <string>
 #include <vector>
 
-enum TextureChannel { CHANNEL_R, CHANNEL_G, CHANNEL_B };
-
 struct Texture {
     u32 width = 0;
     u32 height = 0;
     u32 channels = 3;
     std::string name;
-    std::vector<u8> tex_atlas;
+    std::vector<u8> pixels;
 };
 
 struct SceneData;
+
+std::string texture_key(const aiScene *aiscene, const char *raw_path, const std::string &directory);
 
 std::optional<u32> find_texture(const std::string &name, const std::vector<Texture> &textures);
 

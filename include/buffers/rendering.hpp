@@ -5,14 +5,13 @@
 #include "buffers/image.hpp"
 #include "buffers/photon.hpp"
 #include "buffers/shading.hpp"
+#include "buffers/utils.hpp"
 #include "common/camera.h"
 #include "common/photon_hash.h"
 #include "common/typedefs.h"
 #include "host/bvh.hpp"
 #include "host/opencl_ctx.hpp"
 #include "host/scene_data.hpp"
-
-cl::Buffer copy_to_dev_buf(ClContext &ctx, const void *data, u32 count, u32 item_size);
 
 struct RenderingBuffers {
     GeometryBuffers geometry_buf;
@@ -32,23 +31,24 @@ struct RenderingBuffers {
 
     u32 n_photons() const { return this->photon_buf.n_photons; }
 
-    cl::Buffer &d_flux() { return this->image_buf.d_flux; }
+    cl::Buffer &d_accumulated_flux() { return this->image_buf.d_accumulated_flux; }
 
     cl::Buffer &d_radiance() { return this->image_buf.d_radiance; }
 
-    void set_trace_rays_args(cl::Kernel &kernel, u32 seed, u32 direct_samples) const;
+    void set_trace_rays_args(cl::Kernel &kernel, u32 seed, u32 direct_samples, u32 max_bounces, f32 ray_offset) const;
 
     void set_emit_photons_args(cl::Kernel &kernel, u32 batch_offset, u32 photons_to_emit, u32 max_photon_bounces,
-                               u32 seed, u32 max_photons, cl::Buffer &out_photon_pos, cl::Buffer &out_photon_power,
-                               cl::Buffer &out_photon_dir, cl::Buffer &out_n_photons) const;
+                               u32 seed, f32 ray_offset, u32 max_photons, cl::Buffer &out_photon_pos,
+                               cl::Buffer &out_photon_power, cl::Buffer &out_photon_dir,
+                               cl::Buffer &out_n_photons) const;
 
     void set_hash_photons_args(cl::Kernel &kernel, const cl::Buffer &photon_pos, u32 n_photons,
-                               PhotonHashData data) const;
+                               SpatialHashGrid grid) const;
 
-    void set_scatter_args(cl::Kernel &kernel, cl::Buffer &photon_pos, cl::Buffer &photon_power, cl::Buffer &photon_dir,
-                          u32 n_photons) const;
+    void set_scatter_args(cl::Kernel &kernel, cl::Buffer &unsorted_photon_pos, cl::Buffer &unsorted_photon_power,
+                          cl::Buffer &unsorted_photon_dir, u32 n_photons) const;
 
-    void set_gather_flux_args(cl::Kernel &kernel, PhotonHashData data, f32 sppm_alpha) const;
+    void set_gather_flux_args(cl::Kernel &kernel, SpatialHashGrid grid, f32 sppm_alpha) const;
 };
 
 #endif // PHOSPHOR_RENDERING_BUFFERS_HPP

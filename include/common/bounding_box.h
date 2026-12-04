@@ -34,10 +34,21 @@ static inline void expand_aabb(BoundingBox &bbox, const float4 p) {
     bbox.max.z = std::max(bbox.max.z, p.z);
 }
 
-inline BoundingBox get_bounding_box(const Triangle &tri) {
+inline BoundingBox empty_bbox() {
     float4 bbox_min = {{INF, INF, INF, 0.0f}};
     float4 bbox_max = {{-INF, -INF, -INF, 0.0f}};
-    BoundingBox res = {bbox_min, bbox_max};
+    return {bbox_min, bbox_max};
+}
+
+inline f32 bbox_surface_area(const BoundingBox &bbox) {
+    f32 dx = bbox.max.x - bbox.min.x;
+    f32 dy = bbox.max.y - bbox.min.y;
+    f32 dz = bbox.max.z - bbox.min.z;
+    return 2.0f * (dx * dy + dy * dz + dz * dx);
+}
+
+inline BoundingBox get_bounding_box(const Triangle &tri) {
+    BoundingBox res = empty_bbox();
 
     expand_aabb(res, tri.v0);
     expand_aabb(res, tri.v1);

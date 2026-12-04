@@ -23,8 +23,6 @@ inline RngState pcg_seed(u32 seed) {
     return rng;
 }
 
-inline RngState make_thread_rng(RngState base, u32 thread_index) { return pcg_seed(base.state + thread_index); }
-
 // values from https://github.com/imneme/pcg-c/blob/master/include/pcg_variants.h
 inline u32 random_u32(RngState *rng) {
     u32 oldstate = rng->state;
@@ -33,7 +31,7 @@ inline u32 random_u32(RngState *rng) {
     return (((oldstate >> ((oldstate >> 28u) + 4u)) ^ oldstate) * 277803737u) & 0xFFFFFFFF;
 }
 
-inline f32 random_float(RngState *rng) { return (f32)random_u32(rng) / U32_MAX; }
+inline f32 random_float(RngState *rng) { return (f32)(random_u32(rng) >> 8) * 0x1.0p-24f; }
 
 #ifdef __OPENCL_C_VERSION__
 
@@ -45,7 +43,7 @@ inline float4 random_unit_vector(RngState *rng) {
     return (float4)(r * cos(phi), r * sin(phi), z, 0.0f);
 }
 
-inline float4 random_in_unit_hemisphere(RngState *rng, float4 normal) {
+inline float4 sample_cosine_hemisphere(RngState *rng, float4 normal) {
     normal.w = 0.0f;
     f32 r1 = random_float(rng);
     f32 r2 = random_float(rng);

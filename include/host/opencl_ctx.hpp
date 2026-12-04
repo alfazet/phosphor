@@ -10,7 +10,7 @@
 #include <CL/opencl.hpp>
 #include <string>
 
-constexpr const char *KERNEL_COMPILATION_FLAGS = "-I./include/";
+constexpr const char *KERNEL_COMPILATION_FLAGS = "-I" PROJECT_DIR "/include/";
 
 struct ClContext {
     explicit ClContext();

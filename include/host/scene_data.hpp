@@ -9,6 +9,7 @@
 #include "host/parsers/texture.hpp"
 
 #include <optional>
+#include <string>
 #include <vector>
 
 struct EnvMap {
@@ -21,12 +22,14 @@ struct EnvMap {
 struct SceneData {
     std::vector<Triangle> triangles;
     std::vector<Triangle> emissive_triangles;
+    std::vector<f32> emissive_area_cdf;
     std::vector<Material> materials;
     std::vector<UvTransformBlock> uv_transforms;
     std::vector<Light> lights;
     std::vector<f32> lum_pref_sum;
     std::vector<Camera> cameras;
     std::vector<Texture> textures;
+    std::string texture_dir;
     std::optional<u32> chosen_camera{};
     EnvMap envmap;
 
