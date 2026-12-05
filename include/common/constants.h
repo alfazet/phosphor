@@ -3,6 +3,7 @@
 
 #define GPU_ALIGN __attribute__((aligned(16)))
 
+#define SH_MEM_BANKS 32u
 #define SCAN_WG_SIZE 256u
 #define SCAN_ELEMENTS_PER_THREAD 16u
 #define SCAN_CHUNK_SIZE                                                                                                \
@@ -12,17 +13,17 @@
 #define BBOX_EPS 1e-3f
 #define INF 1e9f
 #define PI 3.141592654f
-#define U32_MAX 4294967296.0f
 
 #define NO_TEXTURE 0xFFFFFFFFu
 #define LUMINOUS_EFFICACY 683.0f // cd * sr / W
 #define DEFAULT_TRANSMISSION 0.0f
+#define DEFAULT_SPECULAR 1.0f
 #define DEFAULT_IOR 1.5f
 #define AIR_IOR 1.0f
-#define MAX_RAY_BOUNCES 5u
 #define MIN_CELL_SIZE 0.001f
 
-#define BVH_STACK_SIZE 24u
+#define SAH_BINS 16u
+#define BVH_STACK_SIZE 64u
 #define IOR_STACK_SIZE 8u
 
 #define DEFAULT_CAMERA_ASPECT (16.0f / 9.0f)

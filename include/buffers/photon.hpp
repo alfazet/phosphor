@@ -1,13 +1,13 @@
 #ifndef PHOSPHOR_PHOTON_BUFFERS_HPP
 #define PHOSPHOR_PHOTON_BUFFERS_HPP
 
-#include "host/opencl_ctx.hpp"
 #include "common/typedefs.h"
+#include "host/opencl_ctx.hpp"
 
 struct PhotonBuffers {
-    cl::Buffer d_photon_pos;
-    cl::Buffer d_photon_power; // RGBE encoded
-    cl::Buffer d_photon_dir; // octahedral encoded
+    cl::Buffer d_sorted_photon_pos;
+    cl::Buffer d_sorted_photon_power; // RGBE encoded
+    cl::Buffer d_sorted_photon_dir;   // octahedral encoded
     cl::Buffer d_photon_hashes;
 
     cl::Buffer d_cell_counts;

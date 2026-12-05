@@ -13,6 +13,7 @@
 #include "common/utils.h"
 #include "device/bsdfs.h"
 #include "device/hit.h"
+#include "device/scene_buffers.h"
 #include "device/shading.h"
 
 typedef struct Bary {
@@ -26,44 +27,51 @@ typedef struct EmissivePoint {
     float4 normal;
 } EmissivePoint;
 
-typedef struct LightFragment {
+typedef struct DirectLightSample {
     float4 radiance;
     float4 dir;
     f32 dist;
     f32 n_dot_dir;
-} LightFragment;
+} DirectLightSample;
 
 static inline f32 spotlight_falloff(f32 cos_angle, f32 cos_inner, f32 cos_outer) {
+    if (cos_angle <= cos_outer)
+        return 0.0f;
+    if (cos_angle >= cos_inner)
+        return 1.0f;
     f32 t = clamp((cos_angle - cos_outer) / (cos_inner - cos_outer + EPS), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
 
-static inline float4 light_flux(const Light *light, f32 scale) {
-    return (float4)(light->power.x, light->power.y, light->power.z, 0.0f) / scale;
+static inline float4 scaled_light_power(const Light *light, f32 selection_pdf) {
+    return (float4)(light->power.x, light->power.y, light->power.z, 0.0f) / selection_pdf;
 }
 
-static inline void fill_light_vecs(float4 from, float4 to, float4 *dir, f32 *dist, f32 *dist_sq) {
+static inline void compute_light_vector(float4 from, float4 to, float4 *dir, f32 *dist, f32 *dist_sq) {
     float4 d = to - from;
     *dist_sq = fmax(dot(d, d), EPS);
     *dist = sqrt(*dist_sq);
     *dir = d / *dist;
 }
 
-static inline u32 choose_emissive_triangle(RngState *rng, __global const TriangleVertices *etri_verts, u32 start,
-                                           u32 n_triangles, f32 total_area) {
+static inline u32 choose_emissive_triangle(RngState *rng, __global const f32 *area_cdf, u32 start, u32 n_triangles,
+                                           f32 total_area) {
     if (n_triangles <= 1 || total_area <= EPS)
         return start;
 
     f32 r = random_float(rng) * total_area;
-    f32 accum = 0.0f;
-    for (u32 i = 0; i < n_triangles; i++) {
-        TriangleVertices ev = etri_verts[start + i];
-        accum += 0.5f * length(cross(ev.v1 - ev.v0, ev.v2 - ev.v0));
-        if (r <= accum)
-            return start + i;
+    u32 low = 0, high = n_triangles;
+    while (low < high) {
+        u32 mid = (low + high) / 2;
+        if (area_cdf[start + mid] < r)
+            low = mid + 1;
+        else
+            high = mid;
     }
+    if (low >= n_triangles)
+        low = n_triangles - 1;
 
-    return start + n_triangles - 1;
+    return start + low;
 }
 
 static inline Bary sample_barycentric(RngState *rng) {
@@ -79,17 +87,16 @@ static inline Bary sample_barycentric(RngState *rng) {
     return b;
 }
 
-static inline EmissivePoint sample_emissive_point(RngState *rng, __global const TriangleVertices *etri_verts,
-                                                  __global const TriangleNormals *etri_normals, u32 start,
-                                                  u32 n_triangles, f32 total_area) {
+static inline EmissivePoint sample_emissive_point(RngState *rng, EmissiveGeometry emissive, u32 start, u32 n_triangles,
+                                                  f32 total_area) {
     EmissivePoint p;
-    p.tri_idx = choose_emissive_triangle(rng, etri_verts, start, n_triangles, total_area);
+    p.tri_idx = choose_emissive_triangle(rng, emissive.area_cdf, start, n_triangles, total_area);
     p.bary = sample_barycentric(rng);
 
-    TriangleVertices ev = etri_verts[p.tri_idx];
+    TriangleVertices ev = emissive.verts[p.tri_idx];
     p.pos = p.bary.w * ev.v0 + p.bary.u * ev.v1 + p.bary.v * ev.v2;
 
-    TriangleNormals en = etri_normals[p.tri_idx];
+    TriangleNormals en = emissive.normals[p.tri_idx];
     float4 n = p.bary.w * en.n0 + p.bary.u * en.n1 + p.bary.v * en.n2;
     if (length(n) > EPS)
         p.normal = normalize(n);
@@ -100,54 +107,52 @@ static inline EmissivePoint sample_emissive_point(RngState *rng, __global const 
 }
 
 static inline float4 apply_emissive_texture(float4 color, u32 tex_index, const EmissivePoint *p,
-                                            __global const TriangleUvs *etri_uvs, __global const u32 *etri_mat_index,
-                                            __global const UvTransformBlock *uv_transforms,
-                                            __global const TextureMeta *tex_meta, __global const u8 *tex_atlas) {
+                                            EmissiveGeometry emissive, MaterialAssets assets) {
     if (tex_index == NO_TEXTURE)
         return color;
-    TriangleUvs euv = etri_uvs[p->tri_idx];
+    TriangleUvs euv = emissive.uvs[p->tri_idx];
     float2 uv = (float2)(p->bary.w * euv.uv0.x + p->bary.u * euv.uv1.x + p->bary.v * euv.uv2.x,
                          p->bary.w * euv.uv0.y + p->bary.u * euv.uv1.y + p->bary.v * euv.uv2.y);
-    u32 mat_idx = etri_mat_index[p->tri_idx];
-    float4 tex_color = sample_texture_uv(tex_meta, tex_atlas, uv_transforms, mat_idx, tex_index, uv, UV_SLOT_EMIS);
+    u32 mat_idx = emissive.mat_index[p->tri_idx];
+    float4 tex_color = sample_texture_uv(assets.tex_meta, assets.tex_atlas, assets.uv_transforms, mat_idx, tex_index,
+                                         uv, UV_SLOT_EMIS);
 
     return color * srgb_to_linear(tex_color);
 }
 
-static inline u32 select_light(RngState *rng, __global const f32 *pref_sum, u32 n_lights, f32 total_lum, f32 *scale) {
-    if (n_lights == 0 || total_lum < EPS) {
-        *scale = 1.0f;
+static inline u32 select_light(RngState *rng, LightSet lights, f32 *selection_pdf) {
+    if (lights.n_lights == 0 || lights.total_lum < EPS) {
+        *selection_pdf = 1.0f;
         return 0;
     }
 
-    f32 r = random_float(rng) * total_lum;
-    u32 low = 0, high = n_lights;
+    f32 r = random_float(rng) * lights.total_lum;
+    u32 low = 0, high = lights.n_lights;
     while (low < high) {
         u32 mid = (low + high) / 2;
-        if (pref_sum[mid] < r)
+        if (lights.lum_pref_sum[mid] < r)
             low = mid + 1;
         else
             high = mid;
     }
-    if (low >= n_lights)
-        low = n_lights - 1;
-
-    f32 lum = (low == 0) ? pref_sum[0] : (pref_sum[low] - pref_sum[low - 1]);
-    *scale = fmax(lum / total_lum, EPS);
+    if (low >= lights.n_lights)
+        low = lights.n_lights - 1;
+    f32 lum = (low == 0) ? lights.lum_pref_sum[0] : (lights.lum_pref_sum[low] - lights.lum_pref_sum[low - 1]);
+    *selection_pdf = fmax(lum / lights.total_lum, EPS);
 
     return low;
 }
 
-static inline void sample_point_light(RngState *rng, Light *light, float4 *origin, float4 *dir, float4 *power) {
+static inline void sample_point_light(RngState *rng, const Light *light, float4 *origin, float4 *dir, float4 *power) {
     *origin = light->position;
     *dir = random_unit_vector(rng);
     *power = light->power;
 }
 
-static inline void sample_spot_light(RngState *rng, Light *light, float4 *origin, float4 *dir, float4 *power) {
+static inline void sample_spot_light(RngState *rng, const Light *light, float4 *origin, float4 *dir, float4 *power) {
     *origin = light->position;
-    f32 cos_inner = cos(light->aux.x);
-    f32 cos_outer = cos(light->aux.y);
+    f32 cos_inner = light->aux.x;
+    f32 cos_outer = light->aux.y;
 
     f32 r1 = random_float(rng);
     f32 r2 = random_float(rng);
@@ -166,27 +171,21 @@ static inline void sample_spot_light(RngState *rng, Light *light, float4 *origin
     *power = light->power * falloff * solid_angle;
 }
 
-static inline void sample_textured_light(RngState *rng, Light *light, __global const TriangleVertices *etri_verts,
-                                         __global const TriangleNormals *etri_normals,
-                                         __global const TriangleUvs *etri_uvs, __global const u32 *etri_mat_index,
-                                         __global const Material *materials,
-                                         __global const UvTransformBlock *uv_transforms,
-                                         __global const TextureMeta *tex_meta, __global const u8 *tex_atlas,
-                                         float4 *origin, float4 *dir, float4 *power) {
+static inline void sample_textured_light(RngState *rng, const Light *light, EmissiveGeometry emissive,
+                                         MaterialAssets assets, float4 *origin, float4 *dir, float4 *power) {
     u32 tex_idx = as_uint(light->aux.x);
     u32 start = as_uint(light->aux.y);
     u32 n_triangles = as_uint(light->aux.z);
     f32 total_area = light->aux.w;
 
-    EmissivePoint p = sample_emissive_point(rng, etri_verts, etri_normals, start, n_triangles, total_area);
-    *dir = random_in_unit_hemisphere(rng, p.normal);
+    EmissivePoint p = sample_emissive_point(rng, emissive, start, n_triangles, total_area);
+    *dir = sample_cosine_hemisphere(rng, p.normal);
     *origin = p.pos + EPS * *dir;
-    *power =
-        apply_emissive_texture(light->power, tex_idx, &p, etri_uvs, etri_mat_index, uv_transforms, tex_meta, tex_atlas);
+    *power = apply_emissive_texture(light->power, tex_idx, &p, emissive, assets);
 }
 
-static inline void sample_directional_light(RngState *rng, Light *light, float4 center, f32 radius, float4 *origin,
-                                            float4 *dir, float4 *power) {
+static inline void sample_directional_light(RngState *rng, const Light *light, float4 center, f32 radius,
+                                            float4 *origin, float4 *dir, float4 *power) {
     // https://stackoverflow.com/questions/5837572/generate-a-random-point-within-a-circle-uniformly
     float4 d = normalize(light->direction);
     float4 tangent, bitangent;
@@ -201,23 +200,18 @@ static inline void sample_directional_light(RngState *rng, Light *light, float4 
     *power = light->power * PI * radius * radius;
 }
 
-inline void sample_light(RngState *rng, __global const Light *lights, u32 n_lights, __global const f32 *lum_pref_sum,
-                         f32 total_lum, float4 scene_center, f32 scene_radius,
-                         __global const TriangleVertices *etri_verts, __global const TriangleNormals *etri_normals,
-                         __global const TriangleUvs *etri_uvs, __global const u32 *etri_mat_index,
-                         __global const Material *materials, __global const UvTransformBlock *uv_transforms,
-                         __global const TextureMeta *tex_meta, __global const u8 *tex_atlas, float4 *origin,
-                         float4 *dir, float4 *power) {
-    if (n_lights == 0 || total_lum < EPS) {
+inline void sample_light(RngState *rng, LightSet lights, float4 scene_center, f32 scene_radius,
+                         EmissiveGeometry emissive, MaterialAssets assets, float4 *origin, float4 *dir, float4 *power) {
+    if (lights.n_lights == 0 || lights.total_lum < EPS) {
         *origin = (float4)(0.0f);
         *dir = (float4)(0.0f, 1.0f, 0.0f, 0.0f);
         *power = BLACK;
         return;
     }
 
-    f32 scale;
-    u32 idx = select_light(rng, lum_pref_sum, n_lights, total_lum, &scale);
-    Light light = lights[idx];
+    f32 selection_pdf;
+    u32 idx = select_light(rng, lights, &selection_pdf);
+    Light light = lights.lights[idx];
     if (light.kind == LIGHT_POINT)
         sample_point_light(rng, &light, origin, dir, power);
     else if (light.kind == LIGHT_SPOT)
@@ -225,170 +219,144 @@ inline void sample_light(RngState *rng, __global const Light *lights, u32 n_ligh
     else if (light.kind == LIGHT_DIRECTIONAL)
         sample_directional_light(rng, &light, scene_center, scene_radius, origin, dir, power);
     else
-        sample_textured_light(rng, &light, etri_verts, etri_normals, etri_uvs, etri_mat_index, materials, uv_transforms,
-                              tex_meta, tex_atlas, origin, dir, power);
-    *power /= scale;
+        sample_textured_light(rng, &light, emissive, assets, origin, dir, power);
+    *power /= selection_pdf;
 }
 
-// selects a light source and evaluates its contribution to lighting at the given fragment
-// with `pos` and `normal`, the returned bool denotes if the source contributes or not
-static inline bool
-sample_light_fragment(RngState *rng, float4 pos, float4 normal, __global const Light *lights, u32 n_lights,
-                      __global const f32 *lum_pref_sum, f32 total_lum, __global const TriangleVertices *etri_verts,
-                      __global const TriangleNormals *etri_normals, __global const TriangleUvs *etri_uvs,
-                      __global const u32 *etri_mat_index, __global const UvTransformBlock *uv_transforms,
-                      __global const TextureMeta *tex_meta, __global const u8 *tex_atlas, LightFragment *out) {
-    if (n_lights == 0 || total_lum < EPS)
+static inline bool eval_point_light(const Light *light, float4 flux, float4 pos, float4 normal,
+                                    DirectLightSample *out) {
+    f32 dist_sq;
+    compute_light_vector(pos, light->position, &out->dir, &out->dist, &dist_sq);
+    out->n_dot_dir = dot(out->dir, normal);
+    if (out->n_dot_dir <= 0.0f)
         return false;
-
-    f32 scale;
-    u32 light_idx = select_light(rng, lum_pref_sum, n_lights, total_lum, &scale);
-    Light light = lights[light_idx];
-    float4 flux = light_flux(&light, scale);
-
-    float4 dir;
-    f32 dist, dist_sq, n_dot_dir;
-    float4 radiance;
-
-    if (light.kind == LIGHT_POINT || light.kind == LIGHT_SPOT) {
-        fill_light_vecs(pos, light.position, &dir, &dist, &dist_sq);
-        n_dot_dir = dot(dir, normal);
-        if (n_dot_dir <= 0.0f)
-            return false;
-
-        if (light.kind == LIGHT_POINT) {
-            radiance = flux * n_dot_dir / (4.0f * PI * dist_sq);
-        } else { // LIGHT_SPOT
-            f32 cos_dir = dot(-dir, normalize(light.direction));
-            f32 cone_factor = spotlight_falloff(cos_dir, cos(light.aux.x), cos(light.aux.y));
-            if (cone_factor < EPS)
-                return false;
-            radiance = flux * cone_factor * n_dot_dir / dist_sq;
-        }
-    } else if (light.kind == LIGHT_DIRECTIONAL) {
-        dir = normalize(-light.direction);
-        dist = INF;
-        n_dot_dir = dot(dir, normal);
-        if (n_dot_dir <= 0.0f)
-            return false;
-        radiance = flux * n_dot_dir;
-
-    } else {
-        u32 tex_index = as_uint(light.aux.x);
-        u32 start = as_uint(light.aux.y);
-        u32 n_triangles = as_uint(light.aux.z);
-        f32 total_area = light.aux.w;
-        if (total_area < EPS)
-            return false;
-
-        EmissivePoint p = sample_emissive_point(rng, etri_verts, etri_normals, start, n_triangles, total_area);
-        fill_light_vecs(pos, p.pos, &dir, &dist, &dist_sq);
-        n_dot_dir = dot(dir, normal);
-        if (n_dot_dir <= 0.0f)
-            return false;
-
-        float4 emissive_flux =
-            apply_emissive_texture(flux, tex_index, &p, etri_uvs, etri_mat_index, uv_transforms, tex_meta, tex_atlas);
-        f32 cos_l = fmax(dot(-dir, p.normal), 0.0f);
-        radiance = emissive_flux * n_dot_dir * cos_l / (PI * dist_sq);
-    }
-
-    if (dot(radiance, radiance) < EPS * EPS)
-        return false;
-    out->radiance = radiance;
-    out->dir = dir;
-    out->dist = dist;
-    out->n_dot_dir = n_dot_dir;
+    out->radiance = flux * out->n_dot_dir / (4.0f * PI * dist_sq);
 
     return true;
 }
 
-static inline float4 shadow_transmittance(float4 origin, float4 dir, f32 dist, __global const Material *materials,
-                                          __global const BvhNode *tree, __global const TriangleVertices *tri_verts,
-                                          __global const TriangleNormals *tri_normals,
-                                          __global const TriangleUvs *tri_uvs, __global const u32 *tri_mat_index,
-                                          u32 n_tris, __global const TextureMeta *tex_meta,
-                                          __global const u8 *tex_atlas,
-                                          __global const UvTransformBlock *uv_transforms) {
-    float4 trans = WHITE;
-    f32 t_min = EPS, t_max = dist - EPS;
-    for (u32 depth = 0; depth < MAX_RAY_BOUNCES; depth++) {
-        HitRecord hit_rec;
-        if (!scene_intersect(tree, tri_verts, tri_mat_index, n_tris, origin, dir, t_min, t_max, &hit_rec))
-            break;
-        Material mat = materials[hit_rec.mat_index];
-        if (mat.transmission < EPS)
-            return BLACK;
-        float4 base_color = mat.base_color;
-        if (mat.diff_index != NO_TEXTURE) {
-            SurfaceHit sh = process_hit(&hit_rec, origin, dir, tri_normals, tri_uvs);
-            base_color *= srgb_to_linear(sample_texture_uv(tex_meta, tex_atlas, uv_transforms, hit_rec.mat_index,
-                                                           mat.diff_index, sh.uv, UV_SLOT_DIFF));
-        }
-        if (mat.att_dist > EPS)
-            trans *= beer_lambert(mat.att_color, mat.att_dist, hit_rec.t - t_min);
-        trans *= base_color * mat.transmission;
-        if (dot(trans, trans) < EPS)
-            return BLACK;
-        t_min = hit_rec.t + EPS;
-    }
+static inline bool eval_spot_light(const Light *light, float4 flux, float4 pos, float4 normal, DirectLightSample *out) {
+    f32 dist_sq;
+    compute_light_vector(pos, light->position, &out->dir, &out->dist, &dist_sq);
+    out->n_dot_dir = dot(out->dir, normal);
+    if (out->n_dot_dir <= 0.0f)
+        return false;
 
-    return trans;
+    f32 cos_dir = dot(-out->dir, normalize(light->direction));
+    f32 cone_factor = spotlight_falloff(cos_dir, light->aux.x, light->aux.y);
+    if (cone_factor < EPS)
+        return false;
+    out->radiance = flux * cone_factor * out->n_dot_dir / dist_sq;
+
+    return true;
 }
 
-inline float4
-direct_lighting_diffuse(RngState *rng, float4 pos, float4 normal, float4 base_color, __global const Light *lights,
-                        u32 n_lights, __global const f32 *lum_pref_sum, f32 total_lum, float4 scene_center,
-                        f32 scene_radius, __global const TriangleVertices *etri_verts,
-                        __global const TriangleNormals *etri_normals, __global const TriangleUvs *etri_uvs,
-                        __global const u32 *etri_mat_index, __global const Material *materials,
-                        __global const UvTransformBlock *uv_transforms, __global const TextureMeta *tex_meta,
-                        __global const u8 *tex_atlas, __global const BvhNode *tree,
-                        __global const TriangleVertices *tri_verts, __global const TriangleNormals *tri_normals,
-                        __global const TriangleUvs *tri_uvs, __global const u32 *tri_mat_index, u32 n_tris) {
-    LightFragment frag;
-    if (!sample_light_fragment(rng, pos, normal, lights, n_lights, lum_pref_sum, total_lum, etri_verts, etri_normals,
-                               etri_uvs, etri_mat_index, uv_transforms, tex_meta, tex_atlas, &frag))
+static inline bool eval_directional_light(const Light *light, float4 flux, float4 normal, DirectLightSample *out) {
+    out->dir = normalize(-light->direction);
+    out->dist = INF;
+    out->n_dot_dir = dot(out->dir, normal);
+    if (out->n_dot_dir <= 0.0f)
+        return false;
+    out->radiance = flux * out->n_dot_dir;
+
+    return true;
+}
+
+static inline bool eval_textured_light(RngState *rng, const Light *light, float4 flux, float4 pos, float4 normal,
+                                       EmissiveGeometry emissive, MaterialAssets assets, DirectLightSample *out) {
+    u32 tex_index = as_uint(light->aux.x);
+    u32 start = as_uint(light->aux.y);
+    u32 n_triangles = as_uint(light->aux.z);
+    f32 total_area = light->aux.w;
+    if (total_area < EPS)
+        return false;
+
+    EmissivePoint p = sample_emissive_point(rng, emissive, start, n_triangles, total_area);
+    f32 dist_sq;
+    compute_light_vector(pos, p.pos, &out->dir, &out->dist, &dist_sq);
+    out->n_dot_dir = dot(out->dir, normal);
+    if (out->n_dot_dir <= 0.0f)
+        return false;
+
+    float4 emissive_flux = apply_emissive_texture(flux, tex_index, &p, emissive, assets);
+    f32 cos_l = fmax(dot(-out->dir, p.normal), 0.0f);
+    out->radiance = emissive_flux * out->n_dot_dir * cos_l / (PI * dist_sq);
+
+    return true;
+}
+
+// selects a light source and evaluates its contribution to lighting at the surface point
+// described by `pos` and `normal`, returns whether the source contributes at all
+static inline bool sample_direct_light(RngState *rng, float4 pos, float4 normal, LightSet lights,
+                                       EmissiveGeometry emissive, MaterialAssets assets, DirectLightSample *out) {
+    if (lights.n_lights == 0 || lights.total_lum < EPS)
+        return false;
+
+    f32 selection_pdf;
+    u32 light_idx = select_light(rng, lights, &selection_pdf);
+    Light light = lights.lights[light_idx];
+    float4 flux = scaled_light_power(&light, selection_pdf);
+
+    bool valid = false;
+    if (light.kind == LIGHT_POINT)
+        valid = eval_point_light(&light, flux, pos, normal, out);
+    else if (light.kind == LIGHT_SPOT)
+        valid = eval_spot_light(&light, flux, pos, normal, out);
+    else if (light.kind == LIGHT_DIRECTIONAL)
+        valid = eval_directional_light(&light, flux, normal, out);
+    else
+        valid = eval_textured_light(rng, &light, flux, pos, normal, emissive, assets, out);
+
+    return valid && dot(out->radiance, out->radiance) >= EPS * EPS;
+}
+
+static inline float4 shadow_transmittance(float4 origin, float4 dir, f32 dist, f32 ray_offset, SceneGeometry geom) {
+    f32 t_min = ray_offset;
+    f32 t_max = dist - ray_offset;
+    if (t_max <= t_min)
+        return WHITE;
+
+    if (scene_occluded(geom.bvh_nodes, geom.tri_verts, geom.tri_mat_index, origin, dir, t_min, t_max))
         return BLACK;
-    float4 trans = shadow_transmittance(pos, frag.dir, frag.dist, materials, tree, tri_verts, tri_normals, tri_uvs,
-                                        tri_mat_index, n_tris, tex_meta, tex_atlas, uv_transforms);
-
-    return frag.radiance * (base_color / PI) * trans;
+    return WHITE;
 }
 
-inline float4
-direct_lighting_specular(RngState *rng, float4 pos, float4 normal, float4 view, float4 f0, f32 roughness,
-                         __global const Light *lights, u32 n_lights, __global const f32 *lum_pref_sum, f32 total_lum,
-                         float4 scene_center, f32 scene_radius, __global const TriangleVertices *etri_verts,
-                         __global const TriangleNormals *etri_normals, __global const TriangleUvs *etri_uvs,
-                         __global const u32 *etri_mat_index, __global const Material *materials,
-                         __global const UvTransformBlock *uv_transforms, __global const TextureMeta *tex_meta,
-                         __global const u8 *tex_atlas, __global const BvhNode *tree,
-                         __global const TriangleVertices *tri_verts, __global const TriangleNormals *tri_normals,
-                         __global const TriangleUvs *tri_uvs, __global const u32 *tri_mat_index, u32 n_tris) {
+inline float4 direct_lighting_diffuse(RngState *rng, float4 pos, float4 normal, float4 base_color, f32 ray_offset,
+                                      LightSet lights, EmissiveGeometry emissive, MaterialAssets assets,
+                                      SceneGeometry geom) {
+    DirectLightSample light_sample;
+    if (!sample_direct_light(rng, pos, normal, lights, emissive, assets, &light_sample))
+        return BLACK;
+    float4 trans = shadow_transmittance(pos, light_sample.dir, light_sample.dist, ray_offset, geom);
+
+    return light_sample.radiance * (base_color / PI) * trans;
+}
+
+inline float4 direct_lighting_specular(RngState *rng, float4 pos, float4 normal, float4 view, float4 f0, f32 roughness,
+                                       f32 ray_offset, LightSet lights, EmissiveGeometry emissive,
+                                       MaterialAssets assets, SceneGeometry geom) {
     f32 n_dot_v = dot(view, normal);
     if (n_dot_v < EPS)
         return BLACK;
 
-    LightFragment frag;
-    if (!sample_light_fragment(rng, pos, normal, lights, n_lights, lum_pref_sum, total_lum, etri_verts, etri_normals,
-                               etri_uvs, etri_mat_index, uv_transforms, tex_meta, tex_atlas, &frag))
+    DirectLightSample light_sample;
+    if (!sample_direct_light(rng, pos, normal, lights, emissive, assets, &light_sample))
         return BLACK;
-    if (frag.n_dot_dir < EPS)
+    if (light_sample.n_dot_dir < EPS)
         return BLACK;
 
     f32 alpha = roughness * roughness;
-    float4 h = normalize(frag.dir + view);
+    float4 h = normalize(light_sample.dir + view);
     f32 n_dot_h = fmax(dot(normal, h), 0.0f);
 
     f32 ggx_term = ggx_ndf(n_dot_h, alpha);
-    float4 fresnel_term = fresnel4(f0, view, h);
-    f32 smith_term = smith_g1_ggx(frag.n_dot_dir, alpha) * smith_g1_ggx(n_dot_v, alpha);
-    float4 specular = frag.radiance * ggx_term * fresnel_term * smith_term / (4.0f * frag.n_dot_dir * n_dot_v);
+    float4 fresnel_term = fresnel_schlick4(f0, view, h);
+    f32 smith_term = smith_g1_ggx(light_sample.n_dot_dir, alpha) * smith_g1_ggx(n_dot_v, alpha);
+    float4 specular =
+        light_sample.radiance * ggx_term * fresnel_term * smith_term / (4.0f * light_sample.n_dot_dir * n_dot_v);
     if (dot(specular, specular) < EPS * EPS)
         return BLACK;
-    float4 trans = shadow_transmittance(pos, frag.dir, frag.dist, materials, tree, tri_verts, tri_normals, tri_uvs,
-                                        tri_mat_index, n_tris, tex_meta, tex_atlas, uv_transforms);
+    float4 trans = shadow_transmittance(pos, light_sample.dir, light_sample.dist, ray_offset, geom);
 
     return specular * trans;
 }

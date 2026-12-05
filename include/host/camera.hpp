@@ -3,7 +3,9 @@
 
 #include "common/camera.h"
 #include "common/typedefs.h"
+#include "host/cmd_args.hpp"
 #include "host/glm_bundle.hpp"
+#include "host/logger.hpp"
 
 struct Camera {
     vec3 position;
@@ -30,5 +32,13 @@ struct Camera {
 
     CameraParams to_params() const;
 };
+
+struct RenderSize {
+    u32 width;
+    u32 height;
+    f32 aspect;
+};
+
+RenderSize resolve_render_size(const ArgsList &args, f32 base_aspect);
 
 #endif // PHOSPHOR_CAMERA_HPP

@@ -101,3 +101,7 @@ TEST_CASE("merge is commutative and cumulative", "[bbox]") {
     CHECK(same_box(merge(ab, a), ab));
     CHECK(same_box(merge(ab, b), ab));
 }
+
+TEST_CASE("bbox_surface_area computes exact surface area", "[bbox]") {
+    CHECK(bbox_surface_area(make_bbox(0, 0, 0, 2, 3, 5)) == Approx(2.0f * (6.0f + 15.0f + 10.0f)));
+}

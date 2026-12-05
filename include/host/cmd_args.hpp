@@ -17,8 +17,8 @@ constexpr u32 DEFAULT_WORKGROUP_SIZE = 32;
 constexpr u32 DEFAULT_SEED = 2137;
 
 constexpr u32 DEFAULT_PHOTONS = (1 << 20);
-constexpr f32 DEFAULT_RAY_STEP = 0.0001f;
-constexpr u32 DEFAULT_MAX_PHOTON_BOUNCES = 16;
+constexpr f32 DEFAULT_RAY_BIAS_SCALE = 0.0001f;
+constexpr u32 DEFAULT_MAX_BOUNCES = 16;
 constexpr u32 DEFAULT_GRID_RES = 64;
 constexpr f32 DEFAULT_DEFOCUS_ANGLE = 0.0;
 constexpr f32 DEFAULT_FOCUS_DISTANCE = 1.0;
@@ -30,8 +30,8 @@ constexpr const char *DEFAULT_MODEL_PATH = "./models/sample/sample.glb";
 constexpr const char *DEFAULT_OUTPUT_DIR = "./phosphor_output";
 constexpr const char *DEFAULT_LOG_FILENAME = "./phosphor.log";
 constexpr const char *DEFAULT_ENVMAP = ""; // no envmap by default
-constexpr const bool DEFAULT_SNAPSHOTS = false;
-constexpr const bool DEFAULT_TONEMAP = false;
+constexpr bool DEFAULT_SNAPSHOTS = false;
+constexpr bool DEFAULT_TONEMAP = false;
 
 #define ARG_TABLE(X)                                                                                                   \
     X("--help", help, bool, parse_bool, false, "show help?")                                                           \
@@ -45,16 +45,17 @@ constexpr const bool DEFAULT_TONEMAP = false;
       "desired number of threads in a single OpenCL workgroup")                                                        \
     X("--seed", seed, u32, parse_u32, DEFAULT_SEED, "seed for the random number generator")                            \
     X("-p", photons_per_round, u32, parse_u32, DEFAULT_PHOTONS, "number of photons to emit (in each SPPM round)")      \
-    X("--ray-step", ray_step, f32, f32_non_neg(), DEFAULT_RAY_STEP, "ray step as a fraction of scene radius")          \
-    X("--max-bounces", max_photon_bounces, u32, u32_range(1, 32), DEFAULT_MAX_PHOTON_BOUNCES,                          \
-      "max number of times a single photon can bounce during rendering")                                               \
+    X("--ray-bias-scale", ray_bias_scale, f32, f32_non_neg(), DEFAULT_RAY_BIAS_SCALE,                                  \
+      "self-intersection ray bias as a fraction of scene radius")                                                      \
+    X("--max-bounces", max_bounces, u32, u32_range(1, 32), DEFAULT_MAX_BOUNCES,                                        \
+      "max number of times a single photon or ray can bounce during rendering")                                        \
     X("--grid-res", grid_res, u32, u32_range(1, 255), DEFAULT_GRID_RES, "resolution of the spatial hash structure")    \
     X("--defocus-angle", defocus_angle, f32, f32_non_neg(), DEFAULT_DEFOCUS_ANGLE,                                     \
       "variation angle of rays through each pixel (degrees)")                                                          \
     X("--focus-distance", focus_distance, f32, f32_non_neg(), DEFAULT_FOCUS_DISTANCE,                                  \
       "distance from the camera where an object will be perfectly in focus")                                           \
     X("--sppm-rounds", sppm_rounds, u32, parse_u32, DEFAULT_SPPM_ROUNDS, "number of SPPM rounds")                      \
-    X("--sppm-alpha", sppm_alpha, f32, f32_non_neg(), DEFAULT_SPPM_ALPHA,                                              \
+    X("--sppm-alpha", sppm_alpha, f32, f32_range(0.0f, 1.0f, false), DEFAULT_SPPM_ALPHA,                               \
       "radius reduction ratio after each SPPM round")                                                                  \
     X("--direct-samples", direct_samples, u32, u32_range(1, 128), DEFAULT_DIRECT_SAMPLES,                              \
       "number of direct lighting rays per pixel per camera pass")                                                      \
