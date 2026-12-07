@@ -94,7 +94,7 @@ inline void gather_photon_flux(const float4 pos, const float4 surf_normal, const
                     f32 tan_sq = dot(tan, tan);
                     f32 d_sq = dot(d, d);
 
-                    if (tan_sq >= search_r_sq || proj_sq >= (search_r_sq/10.0f))
+                    if (tan_sq >= search_r_sq || proj_sq >= (search_r_sq / CYLINDER_WIDTH_HEIGHT_RATIO))
                         continue;
 
                     float4 p_dir = decode_oct(photon_dir[p_idx]);

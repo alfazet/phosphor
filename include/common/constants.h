@@ -21,6 +21,7 @@
 #define DEFAULT_IOR 1.5f
 #define AIR_IOR 1.0f
 #define MIN_CELL_SIZE 0.001f
+#define CYLINDER_WIDTH_HEIGHT_RATIO 10.0f
 
 #define SAH_BINS 16u
 #define BVH_STACK_SIZE 64u
