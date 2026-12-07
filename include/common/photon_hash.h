@@ -87,8 +87,12 @@ inline void gather_photon_flux(const float4 pos, const float4 surf_normal, const
 
                 for (u32 p_idx = start; p_idx < end; p_idx++) {
                     float4 d = pos - photon_pos[p_idx];
+		    f32 h = dot(d, surf_normal);
+		    f32 h_sq = h * h;
                     f32 d_sq = dot(d, d);
-                    if (d_sq >= search_r_sq)
+                    f32 tan_sq = d_sq - h_sq;
+
+                    if (tan_sq >= search_r_sq || h_sq >= (search_r_sq / (CYLINDER_WIDTH_HEIGHT_RATIO * CYLINDER_WIDTH_HEIGHT_RATIO)))
                         continue;
 
                     float4 p_dir = decode_oct(photon_dir[p_idx]);
