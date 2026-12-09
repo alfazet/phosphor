@@ -67,7 +67,9 @@ class DenoiseMainWindow:
         self._build_menus()
 
         self.comparison.openRequested.connect(self.open_file)
+        self.window.actionOpen.setShortcut(QKeySequence("Ctrl+O"))
         self.window.actionOpen.triggered.connect(self.open_file)
+        self.window.actionSave.setShortcut(QKeySequence("Ctrl+S"))
         self.window.actionSave.triggered.connect(self.save_file)
 
         self._set_image_loaded(False)

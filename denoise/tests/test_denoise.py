@@ -207,6 +207,8 @@ class UiAndCliTests(unittest.TestCase):
         ctrl = DenoiseMainWindow()
 
         # State 1: no image loaded
+        self.assertEqual(ctrl.window.actionOpen.shortcut().toString(), "Ctrl+O")
+        self.assertEqual(ctrl.window.actionSave.shortcut().toString(), "Ctrl+S")
         self.assertFalse(ctrl.window.actionSave.isEnabled())
         self.assertFalse(ctrl._unload_action.isVisible())
         self.assertFalse(ctrl._cpu_menu.isEnabled())
