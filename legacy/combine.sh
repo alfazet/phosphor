@@ -8,10 +8,9 @@ fi
 
 out="output.png"
 
-for file in ./*png
-do
+for file in ./*png; do
     echo "${file}"
-        if [[ -e "$out" ]]; then
+    if [[ -e "$out" ]]; then
         magick "$out" \( "$file" -gravity NorthWest -pointsize 30 -annotate +10+10 "$file" \) -append "$out"
     else
         magick "$file" -gravity NorthWest -pointsize 30 -annotate +10+10 "$file" "$out"
