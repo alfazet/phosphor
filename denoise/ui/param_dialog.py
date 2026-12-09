@@ -21,6 +21,8 @@ from ..filters.registry import FilterSpec, FloatParam, IntParam, ParamSpec
 
 
 class FilterParamDialog(QDialog):
+    """Non-modal parameter dialog with synced sliders, spinboxes, and optional live preview."""
+
     preview_requested = pyqtSignal(dict)
 
     def __init__(
@@ -30,6 +32,8 @@ class FilterParamDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setModal(False)
+        self.setWindowModality(Qt.WindowModality.NonModal)
         self._spec = spec
         self._getters: dict[str, Any] = {}
 
@@ -177,3 +181,11 @@ class FilterParamDialog(QDialog):
 
     def values(self) -> dict[str, Any]:
         return {name: getter() for name, getter in self._getters.items()}
+
+    def accept(self) -> None:
+        self._preview_timer.stop()
+        super().accept()
+
+    def reject(self) -> None:
+        self._preview_timer.stop()
+        super().reject()
