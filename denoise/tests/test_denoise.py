@@ -161,6 +161,8 @@ class UiAndCliTests(unittest.TestCase):
         _ensure_qapp()
         spec = get_filter("cpu.gaussian")
         dialog = FilterParamDialog(spec)
+        self.assertFalse(dialog.isModal())
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
         sliders = dialog.findChildren(QSlider)
         spins = dialog.findChildren(QSpinBox)
         self.assertEqual(len(sliders), 2)
@@ -173,11 +175,40 @@ class UiAndCliTests(unittest.TestCase):
         self.assertEqual(vals["k"], 4)
         self.assertAlmostEqual(vals["sd"], 2.5, places=2)
 
+    def test_non_modal_filter_dialog_live_preview_and_cancel_restore(self) -> None:
+        _ensure_qapp()
+        ctrl = DenoiseMainWindow()
+        img = np.full((24, 24, 3), 100, dtype=np.int32)
+        ctrl.load_pixmap(QPixmap.fromImage(array_to_qimage(img)), "sample.png")
+
+        ctrl._trigger_filter(get_filter("cpu.mean"))
+        dialog = ctrl._active_param_dialog
+        self.assertIsNotNone(dialog)
+        assert dialog is not None
+        self.assertFalse(dialog.isModal())
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+
+        # Trigger live preview and wait for worker completion
+        dialog.preview_requested.emit({"k": 2})
+        loop = QEventLoop()
+        QTimer.singleShot(50, loop.quit)
+        while ctrl._active_workers:
+            loop.exec()
+            QTimer.singleShot(50, loop.quit)
+        self.assertIsNotNone(ctrl.comparison.after_pixmap())
+
+        # Rejecting restores the prior (unprocessed) state
+        dialog.reject()
+        self.assertIsNone(ctrl._active_param_dialog)
+        self.assertIsNone(ctrl.comparison.after_pixmap())
+
     def test_two_state_menu_locking_empty_prompt_and_unload(self) -> None:
         _ensure_qapp()
         ctrl = DenoiseMainWindow()
 
         # State 1: no image loaded
+        self.assertEqual(ctrl.window.actionOpen.shortcut().toString(), "Ctrl+O")
+        self.assertEqual(ctrl.window.actionSave.shortcut().toString(), "Ctrl+S")
         self.assertFalse(ctrl.window.actionSave.isEnabled())
         self.assertFalse(ctrl._unload_action.isVisible())
         self.assertFalse(ctrl._cpu_menu.isEnabled())
@@ -227,7 +258,7 @@ class UiAndCliTests(unittest.TestCase):
 
         # Side-by-side view shows original in both halves with unprocessed right label
         self.assertEqual(ctrl.comparison.left_title_label.text(), "Before")
-        self.assertEqual(ctrl.comparison.right_title_label.text(), "After (unprocessed)")
+        self.assertEqual(ctrl.comparison.right_title_label.text(), "After")
         self.assertFalse(ctrl.window.right_image.pixmap().isNull())
         self.assertIsNone(ctrl.comparison.after_pixmap())
 

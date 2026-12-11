@@ -157,7 +157,7 @@ class _SplitWipeCanvas(QWidget):
         )
 
         self._draw_badge(painter, target.topLeft() + QPoint(10, 10), "Before", align_right=False)
-        after_text = "After" if has_after else "After (unprocessed)"
+        after_text = "After" if has_after else "After"
         self._draw_badge(painter, target.topRight() + QPoint(-10, 10), after_text, align_right=True)
 
     @staticmethod
@@ -291,7 +291,7 @@ class ComparisonView(QWidget):
         side_layout.setContentsMargins(0, 0, 0, 0)
         left_box, self.left_title_label = self._wrap_labeled_box("Before", self._left_label, side_page)
         right_box, self.right_title_label = self._wrap_labeled_box(
-            "After (unprocessed)", self._right_label, side_page
+            "After", self._right_label, side_page
         )
         side_layout.addWidget(left_box, stretch=1)
         side_layout.addWidget(right_box, stretch=1)
@@ -336,13 +336,11 @@ class ComparisonView(QWidget):
         has_before = self._before_pixmap is not None and not self._before_pixmap.isNull()
         if has_after and self._after_pixmap is not None:
             self._right_label.setPixmap(self._after_pixmap)
-            self.right_title_label.setText("After")
         elif has_before and self._before_pixmap is not None:
             self._right_label.setPixmap(self._before_pixmap)
-            self.right_title_label.setText("After (unprocessed)")
         else:
             self._right_label.clear()
-            self.right_title_label.setText("After (unprocessed)")
+        self.right_title_label.setText("After")
 
     def set_before(self, pixmap: QPixmap | None) -> None:
         self._before_pixmap = pixmap

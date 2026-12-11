@@ -55,6 +55,7 @@ class DenoiseMainWindow:
         self._last_params: dict[str, dict[str, Any]] = {}
         self._latest_request_id: int = 0
         self._active_workers: set[FilterWorker] = set()
+        self._active_param_dialog: FilterParamDialog | None = None
         self._gpu_ready: bool = is_gpu_available()
 
         self.comparison = ComparisonView(
@@ -66,7 +67,9 @@ class DenoiseMainWindow:
         self._build_menus()
 
         self.comparison.openRequested.connect(self.open_file)
+        self.window.actionOpen.setShortcut(QKeySequence("Ctrl+O"))
         self.window.actionOpen.triggered.connect(self.open_file)
+        self.window.actionSave.setShortcut(QKeySequence("Ctrl+S"))
         self.window.actionSave.triggered.connect(self.save_file)
 
         self._set_image_loaded(False)
@@ -140,6 +143,7 @@ class DenoiseMainWindow:
         return action
 
     def load_pixmap(self, pixmap: QPixmap, label: str = "image") -> None:
+        self._dismiss_active_dialog(restore_previous=False)
         self._latest_request_id += 1
         self._before_array = qimage_to_array(pixmap.toImage())
         self.comparison.set_before(pixmap)
@@ -169,6 +173,7 @@ class DenoiseMainWindow:
         self.load_pixmap(pixmap, self._source_path.name)
 
     def unload_file(self) -> None:
+        self._dismiss_active_dialog(restore_previous=False)
         self._latest_request_id += 1
         self.window.unsetCursor()
         self._before_array = None
@@ -220,10 +225,24 @@ class DenoiseMainWindow:
                 f"Could not save image:\n{saved_path}\n\n{error}",
             )
 
+    def _dismiss_active_dialog(self, *, restore_previous: bool) -> None:
+        dialog = self._active_param_dialog
+        if dialog is None:
+            return
+        self._active_param_dialog = None
+        if restore_previous:
+            dialog.reject()
+        else:
+            dialog.blockSignals(True)
+            dialog.close()
+            dialog.deleteLater()
+
     def _trigger_filter(self, spec: FilterSpec) -> None:
         if self._before_array is None:
             self.window.statusbar.showMessage("Open an image first (File → Open).", 3000)
             return
+
+        self._dismiss_active_dialog(restore_previous=True)
 
         if not spec.params:
             self._run_filter_async(spec, {})
@@ -237,25 +256,37 @@ class DenoiseMainWindow:
             initial_values=self._last_params.get(spec.id),
             parent=self.window,
         )
+        self._active_param_dialog = dialog
 
         def on_preview(params: dict[str, Any]) -> None:
             nonlocal last_previewed
             last_previewed = dict(params)
             self._run_filter_async(spec, params)
 
-        dialog.preview_requested.connect(on_preview)
-
-        if dialog.exec() == FilterParamDialog.DialogCode.Accepted:
+        def on_accepted() -> None:
+            if self._active_param_dialog is dialog:
+                self._active_param_dialog = None
             chosen = dialog.values()
             self._last_params[spec.id] = dict(chosen)
             if not (dialog.live_preview_enabled() and last_previewed == chosen):
                 self._run_filter_async(spec, chosen)
-        else:
-            # Cancel any pending preview updates and restore the prior result.
+            dialog.deleteLater()
+
+        def on_rejected() -> None:
+            if self._active_param_dialog is dialog:
+                self._active_param_dialog = None
             self._latest_request_id += 1
             self.comparison.set_after(previous_after)
             self.window.unsetCursor()
             self.window.statusbar.showMessage("Filter cancelled.", 2000)
+            dialog.deleteLater()
+
+        dialog.preview_requested.connect(on_preview)
+        dialog.accepted.connect(on_accepted)
+        dialog.rejected.connect(on_rejected)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _run_filter_async(self, spec: FilterSpec, kwargs: dict[str, Any]) -> None:
         if self._before_array is None:
