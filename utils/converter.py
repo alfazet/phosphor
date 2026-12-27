@@ -275,6 +275,57 @@ def signed_volume(P, tris):
     return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
 
 
+def solidify(P, N, UV, tris, thickness):
+    """Turn an open, consistently oriented sheet into a closed thin shell so it can
+    hold an absorbing medium. Returns (P, N, UV, tris), or None if not possible."""
+    ids = weld_ids(P)
+    t = ids[tris]
+    ok = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])
+    tris, t = tris[ok], t[ok]
+    if len(t) == 0:
+        return None
+    edges = [(int(f[k]), int(f[(k + 1) % 3])) for f in t for k in range(3)]
+    present = set(edges)
+    if len(present) != len(edges):  # non-manifold or inconsistent winding
+        return None
+
+    fn = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
+    vn = np.zeros((int(ids.max()) + 1, 3))
+    for k in range(3):
+        np.add.at(vn, t[:, k], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
+
+    if N is None:
+        N = vn[ids]
+    elif np.mean(np.einsum("ij,ij->i", fn, N[tris].sum(1)) < 0) > 0.5:
+        N = -N
+    if UV is None:
+        UV = np.zeros((len(P), 2))
+
+    nv = len(P)
+    back = P - vn[ids] * thickness
+    out_P, out_N, out_UV = [P, back], [N, -N], [UV, UV]
+    out_tris = [tris, tris[:, [0, 2, 1]] + nv]
+
+    # side walls along the boundary, with their own flat normals
+    base = 2 * nv
+    for i, (x, y) in enumerate(edges):
+        if (y, x) in present:
+            continue
+        f, k = divmod(i, 3)
+        a, b = tris[f, k], tris[f, (k + 1) % 3]
+        q = np.array([P[b], P[a], back[a], back[b]])
+        side = np.cross(q[1] - q[0], q[2] - q[0])
+        side /= max(np.linalg.norm(side), 1e-30)
+        out_P.append(q)
+        out_N.append(np.tile(side, (4, 1)))
+        out_UV.append(UV[[b, a, a, b]])
+        out_tris.append(np.array([[0, 1, 2], [0, 2, 3]]) + base)
+        base += 4
+
+    return tuple(np.concatenate(v) for v in (out_P, out_N, out_UV, out_tris))
+
+
 class Assets:
     def __init__(self, g, outdir):
         self.g, self.outdir = g, outdir
@@ -524,7 +575,61 @@ class Converter:
                 "actually a solid."
             )
             return None
-        mname = f"{name}_vol"
+        return sig
+
+    def tint_for(self, pbr, base):
+        """Linear RGB transmission tint: baseColorFactor times the average of
+        baseColorTexture (a homogeneous medium cannot vary over the surface)."""
+        tint = np.array(base[:3], dtype=np.float64)
+        info = pbr.get("baseColorTexture")
+        if info is not None:
+            _, arr = self.assets.array(info)
+            if arr is not None:
+                tint *= srgb_to_lin(arr[..., :3]).reshape(-1, 3).mean(0)
+                warn("textured glass tint is averaged to a single uniform color")
+        tint = np.clip(tint, 1e-4, 1.0)
+        return tint if np.any(tint < 0.999) else None
+
+    def glass_medium(self, label, mi, P, N, UV, tris):
+        """Absorbing medium for one glass mesh: base color tint plus volume
+        attenuation. Open sheets are thickened so the medium is enclosed."""
+        tint, vol_sig = mi["tint"], mi["medium"]
+        if tint is None and vol_sig is None:
+            return None, P, N, UV, tris
+
+        ids = weld_ids(P)
+        depth = None
+        if is_closed_oriented(ids[tris]):
+            cr = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
+            area = 0.5 * np.linalg.norm(cr, axis=1).sum()
+            volume = abs(signed_volume(P - P.mean(0), tris))
+            # 2V/A equals the thickness of a flat pane
+            depth = 2.0 * volume / max(area, 1e-30)
+        elif vol_sig is None:  # tint only: may be a thin sheet
+            thickness = self.a.sheet_thickness or 0.002 * float(
+                np.linalg.norm(P.max(0) - P.min(0))
+            )
+            shell = solidify(P, N, UV, tris, thickness) if thickness > 0 else None
+            if shell is not None:
+                P, N, UV, tris = shell
+                depth = thickness
+                warn(f"{label}: open glass mesh thickened by {thickness:g} to hold tint")
+
+        else:  # a solid with holes: keep its attenuation, never thicken it
+            warn(f"{label}: mesh is not watertight, attenuation kept but may leak")
+
+        sig = np.zeros(3)
+        tint_depth = self.a.tint_depth or depth
+        if tint is not None and tint_depth:
+            sig += -np.log(tint) / tint_depth
+        elif tint is not None:
+            warn(f"{label}: base color tint skipped (set --tint-depth to force it)")
+        if vol_sig is not None:
+            sig += vol_sig
+        if not np.any(sig):
+            return None, P, N, UV, tris
+
+        mname = f"{mi['name']}_vol{self.mesh_count}"
         self.mat_lines.append(
             f'MakeNamedMedium "{mname}" "string type" "homogeneous" '
             + prgb("sigma_a", sig)
@@ -536,7 +641,7 @@ class Converter:
             + pf("g", 0)
         )
         self.has_media = True
-        return mname
+        return mname, P, N, UV, tris
 
     def alpha_param(self, m, pbr, base):
         mode = m.get("alphaMode", "OPAQUE")
@@ -627,12 +732,6 @@ class Converter:
         need_diel = metallic < 1 or mr is not None
         final = None
 
-        if need_glass and (bt or any(abs(c - 1.0) > 1e-3 for c in base[:3])):
-            warn(
-                f"material {name}: glTF tints transmission by baseColor, which pbrt's "
-                "dielectric cannot do (tint ignored; use KHR_materials_volume attenuation)"
-            )
-
         fully_glass = tfac >= 1.0 and ttex is None and metallic == 0 and mr is None
         if fully_glass:
             final = self.emit_material(
@@ -684,7 +783,8 @@ class Converter:
 
         info = dict(
             name=final,
-            alpha=self.alpha_param(m, pbr, base),
+            alpha=None if ov is not None else self.alpha_param(m, pbr, base),
+            tint=self.tint_for(pbr, base) if need_glass else None,
             emission=self.emission(m),
             medium=self.medium_for(name, ext, need_glass),
             glass=need_glass,
@@ -714,7 +814,7 @@ class Converter:
         print(
             f"material {midx} '{m.get('name')}': {src}\n    -> pbrt: "
             + "+".join(self._emitted)
-            + (f" + medium {info['medium']}" if info["medium"] else "")
+            + (" + tint" if info["tint"] is not None else "")
         )
         if not need_glass and re.search(
             r"water|glass|liquid|ice|crystal", m.get("name") or "", re.I
@@ -831,6 +931,12 @@ class Converter:
                 tris, Nrm = self.fix_orientation(label, Pw, Nrm, tris)
             self.glass_prims.append((label, Pw.min(0), Pw.max(0), mi["ior"]))
 
+        medium = None
+        if mi["glass"]:
+            medium, Pw, Nrm, UV, tris = self.glass_medium(
+                label, mi, Pw, Nrm, UV, tris
+            )
+
         self.bbox[0] = np.minimum(self.bbox[0], Pw.min(0))
         self.bbox[1] = np.maximum(self.bbox[1], Pw.max(0))
 
@@ -841,8 +947,8 @@ class Converter:
         lines = ["AttributeBegin"]
         if mi["emission"]:
             lines.append("  " + mi["emission"])
-        if mi["medium"]:
-            lines.append(f'  MediumInterface "{mi["medium"]}" ""')  # "inside" "outside"
+        if medium:
+            lines.append(f'  MediumInterface "{medium}" ""')  # "inside" "outside"
         lines.append(f'  NamedMaterial "{mi["name"]}"')
         shape = f'  Shape "plymesh" {ps("filename", rel)}'
         if mi["alpha"]:
@@ -1024,8 +1130,9 @@ class Converter:
 
 def main():
     ap = argparse.ArgumentParser(description="Convert a .glb to a pbrt-v4 scene")
-    ap.add_argument("input")
-    ap.add_argument("outdir")
+    ap.add_argument("input", help=".glb/.gltf file, or a folder containing them")
+    ap.add_argument("outdir", nargs="?")
+    ap.add_argument("--outdir", dest="outdir_opt", metavar="DIR")
     ap.add_argument(
         "--camera", type=int, default=0, help="index of glTF camera (in scene order)"
     )
@@ -1105,6 +1212,20 @@ def main():
         "KHR_materials_transmission for a material that should be transparent.",
     )
     ap.add_argument(
+        "--tint-depth",
+        type=float,
+        default=0.0,
+        help="distance through glass at which the transmitted color equals the base "
+        "color (0 = the mesh's own estimated thickness); larger = paler tint",
+    )
+    ap.add_argument(
+        "--sheet-thickness",
+        type=float,
+        default=0.0,
+        help="thickness given to open tinted glass sheets "
+        "(0 = 0.2%% of the mesh bounding-box diagonal)",
+    )
+    ap.add_argument(
         "--no-fix-normals",
         action="store_true",
         help="do not flip inward-facing winding / normals on transmissive meshes",
@@ -1115,7 +1236,21 @@ def main():
         nm_, _, v_ = g_.partition("=")
         args.glass_override[nm_.strip().lower()] = float(v_) if v_ else 0.0
 
-    out = Path(args.outdir)
+    if bool(args.outdir) == bool(args.outdir_opt):
+        ap.error("give the output folder once: OUTDIR or --outdir DIR")
+    out = Path(args.outdir or args.outdir_opt)
+
+    src = Path(args.input)
+    if src.is_dir():
+        found = sorted(
+            f for f in src.iterdir() if f.suffix.lower() in (".glb", ".gltf")
+        )
+        if len(found) != 1:
+            names = ", ".join(f.name for f in found) or "none"
+            ap.error(f"expected one .glb/.gltf in {src}, found: {names}")
+        args.input = str(found[0])
+    elif not src.is_file():
+        ap.error(f"input not found: {src}")
     (out / GEOMETRY_DIR).mkdir(parents=True, exist_ok=True)
     (out / TEXTURES_DIR).mkdir(parents=True, exist_ok=True)
     Converter(Gltf(args.input), out, args).run()
