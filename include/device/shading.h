@@ -22,31 +22,44 @@ typedef struct ShadingContext {
     f32 specular;
     f32 occlusion;
     f32 ior;
+    float4 att_color;
+    f32 att_dist;
+    f32 thickness;
 } ShadingContext;
 
+typedef struct MediumEntry {
+    float4 att_color;
+    f32 ior;
+    f32 att_dist;
+} MediumEntry;
+
 typedef struct IorStack {
-    f32 ior[IOR_STACK_SIZE];
+    MediumEntry entries[IOR_STACK_SIZE];
     u32 cur;
 } IorStack;
 
 inline void init_ior_stack(IorStack *stack, f32 initial_ior) {
     stack->cur = 0;
-    stack->ior[0] = initial_ior;
+    stack->entries[0].ior = initial_ior;
+    stack->entries[0].att_color = WHITE;
+    stack->entries[0].att_dist = INF;
 }
 
-inline f32 current_ior(const IorStack *stack) { return stack->ior[stack->cur]; }
+inline f32 current_ior(const IorStack *stack) { return stack->entries[stack->cur].ior; }
 
 inline f32 target_ior(const IorStack *stack, f32 inside_ior, bool front_face) {
     if (front_face)
         return inside_ior;
-    return (stack->cur == 0) ? AIR_IOR : stack->ior[stack->cur - 1];
+    return (stack->cur == 0) ? AIR_IOR : stack->entries[stack->cur - 1].ior;
 }
 
-inline void update_ior_stack(IorStack *stack, f32 inside_ior, bool front_face) {
+inline void update_ior_stack(IorStack *stack, f32 inside_ior, float4 att_color, f32 att_dist, bool front_face) {
     if (front_face) {
         if (stack->cur < IOR_STACK_SIZE - 1) {
             stack->cur++;
-            stack->ior[stack->cur] = inside_ior;
+            stack->entries[stack->cur].ior = inside_ior;
+            stack->entries[stack->cur].att_color = att_color;
+            stack->entries[stack->cur].att_dist = att_dist;
         }
     } else {
         if (stack->cur > 0)
@@ -114,6 +127,9 @@ inline ShadingContext evaluate_material(const Material *mat, u32 mat_index, floa
     ctx.specular = mat->specular;
     ctx.specular_color = mat->specular_color;
     ctx.ior = mat->ior;
+    ctx.att_color = mat->att_color;
+    ctx.att_dist = mat->att_dist;
+    ctx.thickness = mat->thickness;
 
     ctx.shading_normal = geom_normal;
     if (mat->norm_index != NO_TEXTURE) {
@@ -176,9 +192,13 @@ inline BsdfSample sample_dielectric_lobe(const ShadingContext *ctx, float4 shadi
     if (tir)
         return sample_ggx_reflection(view, h_t, shading_normal, geom_normal, alpha, WHITE, BSDF_FRESNEL);
 
+    bool has_volume = ctx->thickness > EPS && ctx->att_dist > EPS && ctx->att_dist < INF * 0.5f;
     bool transmitted = dot(refracted, geom_normal) < 0.0f;
-    if (transmitted)
-        update_ior_stack(ior_stack, ctx->ior, front_face);
+    if (transmitted) {
+        float4 med_att_color = has_volume ? ctx->att_color : WHITE;
+        f32 med_att_dist = has_volume ? ctx->att_dist : INF;
+        update_ior_stack(ior_stack, ctx->ior, med_att_color, med_att_dist, front_face);
+    }
 
     BsdfSample s;
     s.dir = refracted;
@@ -187,7 +207,8 @@ inline BsdfSample sample_dielectric_lobe(const ShadingContext *ctx, float4 shadi
     f32 adjoint_scale = (is_adjoint && transmitted) ? (ior_1 * ior_1) / fmax(ior_2 * ior_2, EPS) : 1.0f;
     f32 denom = ior_1 * dot(view, h_t) + ior_2 * dot(refracted, h_t);
     f32 jacobian_ok = (fabs(ior_1 - ior_2) < EPS || fabs(denom) > EPS) ? 1.0f : 0.0f;
-    s.throughput = ctx->base_color * (g1_l * adjoint_scale * jacobian_ok);
+    float4 tint = (has_volume || !front_face) ? WHITE : ctx->base_color;
+    s.throughput = tint * (g1_l * adjoint_scale * jacobian_ok);
     s.event = BSDF_TRANSMIT;
     return s;
 }

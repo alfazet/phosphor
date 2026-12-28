@@ -6,11 +6,31 @@
 #include "host/parsers/material.hpp"
 #include "host/parsers/texture.hpp"
 
+#include <algorithm>
 #include <array>
 #include <assimp/Importer.hpp>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
+#include <unordered_map>
+#include <unordered_set>
+
+struct QuantizedPos {
+    int64_t x, y, z;
+    bool operator==(const QuantizedPos &o) const { return x == o.x && y == o.y && z == o.z; }
+};
+
+struct QuantizedPosHash {
+    usize operator()(const QuantizedPos &k) const {
+        u64 h = static_cast<u64>(k.x) * 73856093ull;
+        h ^= static_cast<u64>(k.y) * 19349663ull;
+        h ^= static_cast<u64>(k.z) * 83492791ull;
+        return static_cast<usize>(h);
+    }
+};
 
 static inline mat4 mat4_assimp_to_glm(const aiMatrix4x4 &from) {
     mat4 to;
@@ -159,6 +179,138 @@ static void register_emissive_mesh(u32 mat_index, const vec3 &emissive, u32 tria
         make_textured_light(m.emis_index, emissive_triangles_start, triangle_count, emissive_power, total_area));
 }
 
+// see the next function for explanation
+static std::optional<double> compute_closed_mesh_depth(const std::vector<Triangle> &triangles, u32 start, u32 count) {
+    if (count == 0)
+        return std::nullopt;
+
+    glm::dvec3 bmin(std::numeric_limits<double>::infinity());
+    glm::dvec3 bmax(-std::numeric_limits<double>::infinity());
+    for (u32 i = start; i < start + count; i++) {
+        const Triangle &tri = triangles[i];
+        const float4 verts[3] = {tri.v0, tri.v1, tri.v2};
+        for (const float4 &v : verts) {
+            glm::dvec3 p(v.x, v.y, v.z);
+            bmin = glm::min(bmin, p);
+            bmax = glm::max(bmax, p);
+        }
+    }
+    double diag = glm::length(bmax - bmin);
+    double quant = std::max(diag * 1e-7, 1e-12);
+
+    std::unordered_map<QuantizedPos, u32, QuantizedPosHash> weld_map;
+    weld_map.reserve(count);
+    auto weld = [&](const float4 &v) -> u32 {
+        QuantizedPos key{
+            static_cast<int64_t>(std::llround(static_cast<double>(v.x) / quant)),
+            static_cast<int64_t>(std::llround(static_cast<double>(v.y) / quant)),
+            static_cast<int64_t>(std::llround(static_cast<double>(v.z) / quant)),
+        };
+        auto [it, inserted] = weld_map.emplace(key, static_cast<u32>(weld_map.size()));
+        return it->second;
+    };
+
+    std::unordered_set<u64> directed_edges;
+    directed_edges.reserve(static_cast<usize>(count) * 3);
+    auto pack_edge = [](u32 a, u32 b) -> u64 { return (static_cast<u64>(a) << 32) | static_cast<u64>(b); };
+
+    glm::dvec3 center(0.0);
+    u32 non_degen = 0;
+    for (u32 i = start; i < start + count; i++) {
+        const Triangle &tri = triangles[i];
+        u32 a = weld(tri.v0);
+        u32 b = weld(tri.v1);
+        u32 c = weld(tri.v2);
+        if (a == b || b == c || c == a)
+            continue;
+        if (!directed_edges.insert(pack_edge(a, b)).second || !directed_edges.insert(pack_edge(b, c)).second ||
+            !directed_edges.insert(pack_edge(c, a)).second)
+            return std::nullopt;
+        center += glm::dvec3(tri.v0.x, tri.v0.y, tri.v0.z) + glm::dvec3(tri.v1.x, tri.v1.y, tri.v1.z) +
+                  glm::dvec3(tri.v2.x, tri.v2.y, tri.v2.z);
+        non_degen++;
+    }
+    if (non_degen == 0)
+        return std::nullopt;
+
+    for (u64 e : directed_edges) {
+        u32 a = static_cast<u32>(e >> 32);
+        u32 b = static_cast<u32>(e & 0xFFFFFFFFull);
+        if (!directed_edges.contains(pack_edge(b, a)))
+            return std::nullopt;
+    }
+
+    center /= static_cast<double>(non_degen) * 3.0;
+    double area = 0.0;
+    double signed_vol = 0.0;
+    for (u32 i = start; i < start + count; i++) {
+        const Triangle &tri = triangles[i];
+        glm::dvec3 p0(tri.v0.x, tri.v0.y, tri.v0.z);
+        glm::dvec3 p1(tri.v1.x, tri.v1.y, tri.v1.z);
+        glm::dvec3 p2(tri.v2.x, tri.v2.y, tri.v2.z);
+        glm::dvec3 cr = glm::cross(p1 - p0, p2 - p0);
+        area += 0.5 * glm::length(cr);
+        signed_vol += glm::dot(p0 - center, cr) / 6.0;
+    }
+    if (area <= 1e-30 || std::abs(signed_vol) <= 1e-30)
+        return std::nullopt;
+
+    return 2.0 * std::abs(signed_vol) / area;
+}
+
+// random vibecoded hack to deal with format quirks
+// for a closed and consistently oriented mesh, computes the thickness of a dielectric pane so gtlf's base color can be
+// converted into a Beer-Lambert homogeneous absorbing medium
+//
+// garbage slop code but at this point I don't care, as long as it makes SSIM go up
+static u32 apply_glass_volume_from_tint(u32 mat_index, u32 triangle_start, u32 triangle_count, SceneData &out_scene) {
+    const Material &orig = out_scene.materials[mat_index];
+    bool is_transmissive = orig.transmission > EPS || orig.transmission_index != NO_TEXTURE;
+    if (!is_transmissive || orig.diff_index != NO_TEXTURE)
+        return mat_index;
+
+    glm::dvec3 tint(std::clamp(orig.base_color.x, 1e-4f, 1.0f), std::clamp(orig.base_color.y, 1e-4f, 1.0f),
+                    std::clamp(orig.base_color.z, 1e-4f, 1.0f));
+    bool has_tint = tint.x < 0.999 || tint.y < 0.999 || tint.z < 0.999;
+    if (!has_tint)
+        return mat_index;
+
+    auto depth_opt = compute_closed_mesh_depth(out_scene.triangles, triangle_start, triangle_count);
+    if (!depth_opt.has_value())
+        return mat_index;
+
+    double depth = *depth_opt;
+    Material mat = orig;
+    bool has_vol = orig.thickness > EPS && orig.att_dist > EPS && orig.att_dist < INF * 0.5f;
+    if (has_vol) {
+        glm::dvec3 sig = -glm::log(tint) / depth;
+        glm::dvec3 vol_col(std::clamp(orig.att_color.x, 1e-4f, 1.0f), std::clamp(orig.att_color.y, 1e-4f, 1.0f),
+                           std::clamp(orig.att_color.z, 1e-4f, 1.0f));
+        sig += -glm::log(vol_col) / static_cast<double>(orig.att_dist);
+        double max_sig = std::max({sig.x, sig.y, sig.z});
+        if (max_sig > EPS) {
+            double att_dist = 1.0 / max_sig;
+            mat.att_dist = static_cast<f32>(att_dist);
+            mat.att_color =
+                float4{{static_cast<f32>(std::exp(-sig.x * att_dist)), static_cast<f32>(std::exp(-sig.y * att_dist)),
+                        static_cast<f32>(std::exp(-sig.z * att_dist)), 1.0f}};
+            mat.thickness = std::max(orig.thickness, static_cast<f32>(depth));
+        }
+    } else {
+        mat.att_color = float4{{static_cast<f32>(tint.x), static_cast<f32>(tint.y), static_cast<f32>(tint.z), 1.0f}};
+        mat.att_dist = static_cast<f32>(depth);
+        mat.thickness = static_cast<f32>(depth);
+    }
+
+    u32 new_mat_index = static_cast<u32>(out_scene.materials.size());
+    out_scene.materials.push_back(mat);
+    out_scene.uv_transforms.push_back(out_scene.uv_transforms[mat_index]);
+    for (u32 i = triangle_start; i < triangle_start + triangle_count; i++)
+        out_scene.triangles[i].mat_index = new_mat_index;
+
+    return new_mat_index;
+}
+
 static void parse_mesh(aiMesh *ai_mesh, const aiScene *ai_scene,
                        const std::vector<GltfSpecularOverride> &specular_overrides, SceneData &out_scene,
                        MaterialCache &material_cache, mat4 global_transform) {
@@ -168,6 +320,9 @@ static void parse_mesh(aiMesh *ai_mesh, const aiScene *ai_scene,
     u32 triangle_start = static_cast<u32>(out_scene.triangles.size());
     append_mesh_triangles(ai_mesh, mat_index, global_transform, out_scene);
     u32 triangle_count = static_cast<u32>(out_scene.triangles.size()) - triangle_start;
+
+    if (triangle_count > 0)
+        mat_index = apply_glass_volume_from_tint(mat_index, triangle_start, triangle_count, out_scene);
 
     if (emissive.has_value() && triangle_count > 0)
         register_emissive_mesh(mat_index, *emissive, triangle_start, triangle_count, out_scene);

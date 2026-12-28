@@ -15,8 +15,7 @@ inline float4 reflect(float4 incoming, float4 normal) {
 inline float4 safe_reflect(float4 dir, float4 normal, float4 geom_normal) {
     float4 reflected = reflect(dir, normal);
     if (dot(reflected, geom_normal) <= 0.0f) {
-        reflected = reflected - dot(reflected, geom_normal) * geom_normal;
-        reflected = normalize(reflected);
+        reflected = reflect(dir, geom_normal);
     }
     return reflected;
 }

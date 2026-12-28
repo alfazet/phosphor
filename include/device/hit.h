@@ -21,6 +21,7 @@ typedef struct HitRecord {
 typedef struct SurfaceHit {
     float4 position;
     float4 normal;
+    float4 shading_normal;
     float2 uv;
     f32 t;
     u32 mat_index;
@@ -165,6 +166,7 @@ inline bool scene_occluded(__global const BvhNode *tree, __global const Triangle
 }
 
 inline SurfaceHit build_surface_hit(const HitRecord *hit_rec, float4 origin, float4 dir,
+                                    __global const TriangleVertices *tri_verts,
                                     __global const TriangleNormals *tri_normals, __global const TriangleUvs *tri_uvs) {
     SurfaceHit surf_hit;
     surf_hit.t = hit_rec->t;
@@ -176,11 +178,17 @@ inline SurfaceHit build_surface_hit(const HitRecord *hit_rec, float4 origin, flo
     f32 w = 1.0f - u - v;
 
     TriangleNormals tn = tri_normals[hit_rec->tri_index];
-    float4 outward_normal = normalize(compute_bary(u, v, tn.n0, tn.n1, tn.n2));
-    bool front_face = dot(dir, outward_normal) < 0.0f;
-    float4 normal = front_face ? outward_normal : -outward_normal;
+    float4 interp_normal = normalize(compute_bary(u, v, tn.n0, tn.n1, tn.n2));
+
+    TriangleVertices tv = tri_verts[hit_rec->tri_index];
+    float4 face_cross = cross(tv.v1 - tv.v0, tv.v2 - tv.v0);
+    f32 face_len = length(face_cross);
+    float4 outward_geom = (face_len > EPS) ? (face_cross / face_len) : interp_normal;
+
+    bool front_face = dot(dir, outward_geom) < 0.0f;
     surf_hit.front_face = front_face;
-    surf_hit.normal = normal;
+    surf_hit.normal = front_face ? outward_geom : -outward_geom;
+    surf_hit.shading_normal = front_face ? interp_normal : -interp_normal;
 
     TriangleUvs tuv = tri_uvs[hit_rec->tri_index];
     surf_hit.uv =
