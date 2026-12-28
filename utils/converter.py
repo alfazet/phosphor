@@ -1001,7 +1001,7 @@ class Converter:
                 + " "
                 + pf("coneangle", math.degrees(outer))
                 + " "
-                + pf("conedelta", math.degrees(max(outer - inner, 0.0)))
+                + pf("conedeltaangle", math.degrees(max(outer - inner, 0.0)))
             )
         elif ltype == "directional":
             # pbrt: "from - to" points towards the light, so the light travels along d
