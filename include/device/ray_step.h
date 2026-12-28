@@ -9,9 +9,12 @@
 #include "common/typedefs.h"
 #include "device/shading.h"
 
-inline float4 volume_transmittance_step(const Material *mat, f32 curr_ior, f32 hit_t) {
-    if (curr_ior != AIR_IOR && mat->thickness > EPS && mat->att_dist > EPS)
-        return beer_lambert(mat->att_color, mat->att_dist, hit_t);
+inline float4 volume_transmittance_step(const IorStack *ior_stack, f32 hit_t) {
+    if (ior_stack->cur == 0)
+        return WHITE;
+    const MediumEntry *med = &ior_stack->entries[ior_stack->cur];
+    if (med->att_dist > EPS && med->att_dist < INF * 0.5f)
+        return beer_lambert(med->att_color, med->att_dist, hit_t);
     return WHITE;
 }
 

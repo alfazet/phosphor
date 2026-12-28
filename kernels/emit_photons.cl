@@ -69,18 +69,18 @@ __kernel void emit_photons(
         if (!scene_intersect(geom.bvh_nodes, geom.tri_verts, geom.tri_mat_index, origin, dir, EPS, INF, &rec))
             return; // photon escaped the scene
 
-        SurfaceHit surf_hit = build_surface_hit(&rec, origin, dir, geom.tri_normals, geom.tri_uvs);
+        SurfaceHit surf_hit = build_surface_hit(&rec, origin, dir, geom.tri_verts, geom.tri_normals, geom.tri_uvs);
         Material mat = assets.materials[surf_hit.mat_index];
 
-        float4 vol_trans = volume_transmittance_step(&mat, current_ior(&ior_stack), surf_hit.t);
+        float4 vol_trans = volume_transmittance_step(&ior_stack, surf_hit.t);
         power *= vol_trans;
         throughput *= vol_trans;
 
         float4 tangent, bitangent;
-        compute_hit_tbn(surf_hit.normal, tri_tangents[surf_hit.tri_index], rec.u, rec.v, &tangent, &bitangent);
+        compute_hit_tbn(surf_hit.shading_normal, tri_tangents[surf_hit.tri_index], rec.u, rec.v, &tangent, &bitangent);
 
         ShadingContext ctx =
-            evaluate_material(&mat, surf_hit.mat_index, surf_hit.uv, surf_hit.normal, tangent, bitangent,
+            evaluate_material(&mat, surf_hit.mat_index, surf_hit.uv, surf_hit.shading_normal, tangent, bitangent,
                               assets.tex_meta, assets.tex_atlas, assets.uv_transforms, false);
 
         if (depth >= RR_MIN_PHOTON_DEPTH) {

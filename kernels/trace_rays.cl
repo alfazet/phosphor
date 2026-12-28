@@ -135,17 +135,17 @@ __kernel void trace_rays(
             break;
         }
 
-        SurfaceHit surf_hit = build_surface_hit(&rec, origin, dir, geom.tri_normals, geom.tri_uvs);
+        SurfaceHit surf_hit = build_surface_hit(&rec, origin, dir, geom.tri_verts, geom.tri_normals, geom.tri_uvs);
         Material mat = assets.materials[surf_hit.mat_index];
 
         f32 curr_ior = current_ior(&ior_stack);
-        throughput *= volume_transmittance_step(&mat, curr_ior, surf_hit.t);
+        throughput *= volume_transmittance_step(&ior_stack, surf_hit.t);
 
         float4 tangent, bitangent;
-        compute_hit_tbn(surf_hit.normal, tri_tangents[surf_hit.tri_index], rec.u, rec.v, &tangent, &bitangent);
+        compute_hit_tbn(surf_hit.shading_normal, tri_tangents[surf_hit.tri_index], rec.u, rec.v, &tangent, &bitangent);
 
         ShadingContext ctx =
-            evaluate_material(&mat, surf_hit.mat_index, surf_hit.uv, surf_hit.normal, tangent, bitangent,
+            evaluate_material(&mat, surf_hit.mat_index, surf_hit.uv, surf_hit.shading_normal, tangent, bitangent,
                               assets.tex_meta, assets.tex_atlas, assets.uv_transforms, true);
         emission += throughput * ctx.emissive;
 

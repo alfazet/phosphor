@@ -63,7 +63,10 @@ typedef struct GPU_ALIGN Material {
 #include "common/texture_meta.h"
 #include "device/texture_sampling.h"
 
-inline float4 srgb_to_linear(float4 c) { return (float4)(pow(c.x, 2.2f), pow(c.y, 2.2f), pow(c.z, 2.2f), c.w); }
+inline float srgb_to_linear_ch(float4 c) { return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f); }
+
+// IEC 61966-2-1 sRGB transfer curve
+inline float4 srgb_to_linear(float4 c) { return (float4)(srgb_to_linear_ch(c.x), srgb_to_linear_ch(c.y), srgb_to_linear_ch(c.z), c.w); }
 
 inline float2 apply_uv_transform(float2 uv, float2 offset, float2 scale, f32 rotation) {
     float2 scaled = uv * scale;

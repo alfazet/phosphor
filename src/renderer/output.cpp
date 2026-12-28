@@ -11,6 +11,15 @@
 #include <ranges>
 #include <string_view>
 
+// IEC 61966-2-1 sRGB transfer curve
+static inline f32 linear_to_srgb(f32 x) {
+    x = std::clamp(x, 0.0f, 1.0f);
+    if (x <= 0.0031308f)
+        return x * 12.92f;
+
+    return 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
+}
+
 // https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve
 static inline f32 encode_ldr_channel(f32 x, f32 exposure, bool tonemap) {
     x *= exposure;
@@ -19,9 +28,8 @@ static inline f32 encode_ldr_channel(f32 x, f32 exposure, bool tonemap) {
         f32 a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
         out = (x * (a * x + b)) / (x * (c * x + d) + e);
     }
-    out = std::pow(out, 1.0f / 2.2f);
 
-    return std::clamp(out, 0.0f, 1.0f);
+    return linear_to_srgb(out);
 }
 
 static std::vector<u8> resolve_hdr_to_ldr(u32 width, u32 height, f32 exposure, bool tonemap,
@@ -152,8 +160,8 @@ ImageWriter::~ImageWriter() {
 void ImageWriter::submit(const std::filesystem::path &path, u32 width, u32 height, f32 exposure, bool tonemap,
                          std::vector<float4> flux, std::vector<float4> total_radiance, u64 total_photons,
                          u32 sppm_rounds, const std::string &metadata) {
-    WriteJob job{path, width, height, exposure, tonemap, std::move(flux), std::move(total_radiance), total_photons,
-                 sppm_rounds, metadata};
+    WriteJob job{path,          width,       height,  exposure, tonemap, std::move(flux), std::move(total_radiance),
+                 total_photons, sppm_rounds, metadata};
     {
         std::lock_guard<std::mutex> lock(mutex);
         this->jobs.push(std::move(job));
