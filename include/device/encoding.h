@@ -39,7 +39,6 @@ float4 decode_rgbe(u32 rgbe) {
 }
 
 // https://knarkowicz.wordpress.com/2014/04/16/octahedron-normal-vector-encoding/
-
 float2 oct_wrap(float2 v) {
     return (1.0f - fabs(v.yx)) * (float2)(v.x >= 0.0f ? 1.0f : -1.0f, v.y >= 0.0f ? 1.0f : -1.0f);
 }

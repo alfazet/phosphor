@@ -20,6 +20,12 @@ i32 main(i32 argc, char **argv) {
         init_logger(args.log_filename.c_str());
         LOG_INFO("chosen parameters:");
         arg_parser.print_values(args);
+        const ImageFormat format = args.exr ? ImageFormat::Exr : ImageFormat::Png;
+        const ImageFormatWriter &format_writer = get_image_writer(format);
+        if (!format_writer.supports_tonemap() && args.was_provided("--tonemap"))
+            LOG_WARN("--tonemap is ignored when outputting {}", format_writer.name());
+        if (!format_writer.supports_exposure() && args.was_provided("--exposure"))
+            LOG_WARN("--exposure is ignored when outputting {}", format_writer.name());
 
         ClContext ctx{};
         LOG_INFO("OpenCL platform/device: {}/{}", ctx.platform_name(), ctx.device_name());

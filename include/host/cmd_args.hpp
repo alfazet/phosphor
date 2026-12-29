@@ -29,22 +29,23 @@ constexpr u32 DEFAULT_DIRECT_SAMPLES = 16;
 constexpr const char *DEFAULT_MODEL_PATH = "./models/sample/sample.glb";
 constexpr const char *DEFAULT_OUTPUT_DIR = "./phosphor_output";
 constexpr const char *DEFAULT_LOG_FILENAME = "./phosphor.log";
-constexpr const char *DEFAULT_ENVMAP = ""; // no envmap by default
 constexpr bool DEFAULT_SNAPSHOTS = false;
 constexpr bool DEFAULT_TONEMAP = false;
+constexpr bool DEFAULT_EXR = false;
 
 #define ARG_TABLE(X)                                                                                                   \
-    X("--help", help, bool, parse_bool, false, "show help?")                                                           \
+    X("--help", help, bool, parse_bool, false, "show this help message")                                               \
     X("-w", width, u32, parse_u32, DEFAULT_WIDTH, "image width (px)")                                                  \
     X("-h", height, u32, parse_u32, DEFAULT_HEIGHT, "image height (px)")                                               \
-    X("--exposure", exposure, f32, f32_non_neg(), DEFAULT_EXPOSURE, "color exposure multiplier")                       \
-    X("--tonemap", tonemap, bool, parse_bool, DEFAULT_TONEMAP, "apply tone mapping (off by default)")                  \
+    X("--exposure", exposure, f32, f32_non_neg(), DEFAULT_EXPOSURE,                                                    \
+      "color exposure multiplier (works only with png output)")                                                        \
+    X("--tonemap", tonemap, bool, parse_bool, DEFAULT_TONEMAP, "apply ACES tone mapping (works only with png output)") \
     X("--batch-size", max_photons_per_batch, u32, parse_u32, DEFAULT_MAX_PHOTONS_PER_BATCH,                            \
-      "max. number of photons emitted in a single batch")                                                              \
+      "max number of photons that will be emitted in a single batch")                                                  \
     X("--workgroup", workgroup_size, u32, u32_range(1, 1024), DEFAULT_WORKGROUP_SIZE,                                  \
       "desired number of threads in a single OpenCL workgroup")                                                        \
     X("--seed", seed, u32, parse_u32, DEFAULT_SEED, "seed for the random number generator")                            \
-    X("-p", photons_per_round, u32, parse_u32, DEFAULT_PHOTONS, "number of photons to emit (in each SPPM round)")      \
+    X("-p", photons_per_round, u32, parse_u32, DEFAULT_PHOTONS, "number of photons to emit per SPPM round")            \
     X("--ray-bias-scale", ray_bias_scale, f32, f32_non_neg(), DEFAULT_RAY_BIAS_SCALE,                                  \
       "self-intersection ray bias as a fraction of scene radius")                                                      \
     X("--max-bounces", max_bounces, u32, u32_range(1, 32), DEFAULT_MAX_BOUNCES,                                        \
@@ -61,9 +62,9 @@ constexpr bool DEFAULT_TONEMAP = false;
       "number of direct lighting rays per pixel per camera pass")                                                      \
     X("-m", model, std::string, parse_string, DEFAULT_MODEL_PATH, "path to the glTF file to render")                   \
     X("-o", output_dir, std::string, parse_string, DEFAULT_OUTPUT_DIR, "output directory prefix")                      \
-    X("--log", log_filename, std::string, parse_string, DEFAULT_LOG_FILENAME, "log filename")                          \
-    X("--envmap", envmap, std::string, parse_string, DEFAULT_ENVMAP, "path to an HDR environment map")                 \
-    X("--snapshots", save_snapshots, bool, parse_bool, DEFAULT_SNAPSHOTS, "should rendering snapshots be saved?")
+    X("--exr", exr, bool, parse_bool, DEFAULT_EXR, "output as an HDR OpenEXR file instead of PNG")                     \
+    X("--log", log_filename, std::string, parse_string, DEFAULT_LOG_FILENAME, "name of the log file")                  \
+    X("--snapshots", save_snapshots, bool, parse_bool, DEFAULT_SNAPSHOTS, "save rendering snapshots")
 
 struct ArgsList {
     std::unordered_set<std::string> provided_flags;

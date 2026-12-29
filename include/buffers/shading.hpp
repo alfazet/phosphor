@@ -23,11 +23,6 @@ struct ShadingBuffers {
     float4 scene_center{};
     f32 scene_radius = 0.0f;
 
-    cl::Buffer d_envmap_data;
-    u32 envmap_width = 0;
-    u32 envmap_height = 0;
-    u32 has_envmap = 0;
-
     void upload(ClContext &ctx, const SceneData &scene, const BoundingBox &scene_bbox);
 };
 

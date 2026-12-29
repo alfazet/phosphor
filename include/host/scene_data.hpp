@@ -12,13 +12,6 @@
 #include <string>
 #include <vector>
 
-struct EnvMap {
-    std::vector<f32> pixels{};
-    u32 width = 0;
-    u32 height = 0;
-    bool loaded = false;
-};
-
 struct SceneData {
     std::vector<Triangle> triangles;
     std::vector<Triangle> emissive_triangles;
@@ -31,7 +24,6 @@ struct SceneData {
     std::vector<Texture> textures;
     std::string texture_dir;
     std::optional<u32> chosen_camera{};
-    EnvMap envmap;
 
     bool is_empty() const;
 
@@ -40,8 +32,6 @@ struct SceneData {
     Camera &get_camera();
 
     void build_lum_pref_sum();
-
-    void load_envmap(const char *path);
 };
 
 #endif // PHOSPHOR_SCENE_DATA_HPP
