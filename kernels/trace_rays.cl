@@ -6,7 +6,6 @@
 #include "common/texture_meta.h"
 #include "common/triangle.h"
 #include "common/typedefs.h"
-#include "device/envmap.h"
 #include "device/hit.h"
 #include "device/light_sampling.h"
 #include "device/ray_step.h"
@@ -91,9 +90,6 @@ __kernel void trace_rays(
     __global const TriangleVertices *etri_verts, __global const TriangleNormals *etri_normals,
     __global const TriangleUvs *etri_uvs, __global const u32 *etri_mat_index, __global const f32 *etri_area_cdf,
 
-    // envmap
-    __global const f32 *envmap_data, const u32 envmap_width, const u32 envmap_height, const u32 has_envmap,
-
     // output
     __global float4 *hit_point_pos, __global float4 *hit_point_normal, __global float4 *hit_point_throughput,
     __global float4 *hit_point_albedo_occ, __global float4 *hit_point_direct, __global float4 *hit_point_emission,
@@ -129,11 +125,8 @@ __kernel void trace_rays(
 
     for (i32 depth = 0; depth < max_bounces; depth++) {
         HitRecord rec;
-        if (!scene_intersect(geom.bvh_nodes, geom.tri_verts, geom.tri_mat_index, origin, dir, EPS, INF, &rec)) {
-            if (has_envmap)
-                emission += throughput * sample_envmap(envmap_data, envmap_width, envmap_height, dir);
+        if (!scene_intersect(geom.bvh_nodes, geom.tri_verts, geom.tri_mat_index, origin, dir, EPS, INF, &rec))
             break;
-        }
 
         SurfaceHit surf_hit = build_surface_hit(&rec, origin, dir, geom.tri_verts, geom.tri_normals, geom.tri_uvs);
         Material mat = assets.materials[surf_hit.mat_index];

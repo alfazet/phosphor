@@ -2,7 +2,7 @@
 #define PHOSPHOR_OUTPUT_HPP
 
 #include "common/typedefs.h"
-#include "host/cmd_args.hpp"
+#include "host/writer.hpp"
 
 #include <condition_variable>
 #include <filesystem>
@@ -18,6 +18,7 @@ struct WriteJob {
     u32 height;
     f32 exposure;
     bool tonemap;
+    ImageFormat format;
     std::vector<float4> flux;
     std::vector<float4> total_radiance;
     u64 total_photons;
@@ -32,8 +33,8 @@ class ImageWriter {
     ~ImageWriter();
 
     void submit(const std::filesystem::path &path, u32 width, u32 height, f32 exposure, bool tonemap,
-                std::vector<float4> flux, std::vector<float4> total_radiance, u64 total_photons, u32 sppm_rounds,
-                const std::string &metadata);
+                ImageFormat format, std::vector<float4> flux, std::vector<float4> total_radiance, u64 total_photons,
+                u32 sppm_rounds, const std::string &metadata);
 
     void flush();
 

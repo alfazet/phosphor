@@ -52,9 +52,6 @@ void Renderer::init_photon_buffers(const BoundingBox &scene_bbox) {
 }
 
 void Renderer::set_scene(SceneData &scene) {
-    if (!this->args.envmap.empty())
-        scene.load_envmap(this->args.envmap.c_str());
-
     Camera &camera = scene.get_camera();
     this->render_size = resolve_render_size(this->args, camera.aspect_ratio);
     camera.aspect_ratio = this->render_size.aspect;
@@ -195,9 +192,11 @@ void Renderer::gather_flux() {
 }
 
 void Renderer::save_snapshot(u32 round, u64 total_photons_emitted) {
-    std::filesystem::path image_path = this->output_dir / std::format("{:06d}.png", round);
+    const ImageFormat format = this->args.exr ? ImageFormat::Exr : ImageFormat::Png;
+    const ImageFormatWriter &format_writer = get_image_writer(format);
+    std::filesystem::path image_path = this->output_dir / std::format("{:06d}.{}", round, format_writer.extension());
     this->writer.submit(image_path, this->render_size.width, this->render_size.height, this->args.exposure,
-                        this->args.tonemap, this->h_flux, this->h_total_radiance, total_photons_emitted, round,
+                        this->args.tonemap, format, this->h_flux, this->h_total_radiance, total_photons_emitted, round,
                         this->image_metadata);
     LOG_INFO("rendered image after {} SPPM rounds enqueued for writing: {}", round, image_path.c_str());
 }

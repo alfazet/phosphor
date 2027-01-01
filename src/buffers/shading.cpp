@@ -48,21 +48,6 @@ static void compute_scene_bounding_sphere(const BoundingBox &scene_bbox, float4 
     out_radius = radius;
 }
 
-static void upload_envmap(ClContext &ctx, const SceneData &scene, ShadingBuffers &out) {
-    if (scene.envmap.loaded) {
-        out.has_envmap = 1;
-        out.envmap_width = scene.envmap.width;
-        out.envmap_height = scene.envmap.height;
-        out.d_envmap_data =
-            copy_to_dev_buf(ctx, scene.envmap.pixels.data(), 3 * out.envmap_width * out.envmap_height, sizeof(f32));
-    } else {
-        out.has_envmap = 0;
-        out.envmap_width = 0;
-        out.envmap_height = 0;
-        out.d_envmap_data = copy_to_dev_buf(ctx, nullptr, 0, sizeof(u8));
-    }
-}
-
 void ShadingBuffers::upload(ClContext &ctx, const SceneData &scene, const BoundingBox &scene_bbox) {
     this->n_materials = static_cast<u32>(scene.materials.size());
     this->n_lights = static_cast<u32>(scene.lights.size());
@@ -78,7 +63,6 @@ void ShadingBuffers::upload(ClContext &ctx, const SceneData &scene, const Boundi
 
     pack_and_upload_textures(ctx, scene, this->d_tex_meta, this->d_tex_atlas);
     compute_scene_bounding_sphere(scene_bbox, this->scene_center, this->scene_radius);
-    upload_envmap(ctx, scene, *this);
 
     LOG_INFO("shading data uploaded: {} materials, {} lights, {} textures", n_materials, n_lights, n_textures);
 }

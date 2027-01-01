@@ -26,10 +26,9 @@ void RenderingBuffers::set_trace_rays_args(cl::Kernel &kernel, u32 seed, u32 dir
                     g.d_tri_verts, g.d_tri_normals, g.d_tri_tangents, g.d_tri_uvs, g.d_bvh_nodes, g.d_tri_mat_index,
                     g.n_triangles, s.d_materials, s.d_uv_transforms, s.d_tex_meta, s.d_tex_atlas, s.d_lights,
                     s.n_lights, s.d_lum_pref_sum, s.total_lum, s.scene_center, s.scene_radius, g.d_etri_verts,
-                    g.d_etri_normals, g.d_etri_uvs, g.d_etri_mat_index, g.d_etri_area_cdf, s.d_envmap_data,
-                    s.envmap_width, s.envmap_height, s.has_envmap, i.d_hit_point_pos, i.d_hit_point_normal,
-                    i.d_hit_point_throughput, i.d_hit_point_albedo_occ, i.d_hit_point_direct, i.d_hit_point_emission,
-                    i.d_hit_point_valid);
+                    g.d_etri_normals, g.d_etri_uvs, g.d_etri_mat_index, g.d_etri_area_cdf, i.d_hit_point_pos,
+                    i.d_hit_point_normal, i.d_hit_point_throughput, i.d_hit_point_albedo_occ, i.d_hit_point_direct,
+                    i.d_hit_point_emission, i.d_hit_point_valid);
 }
 
 void RenderingBuffers::set_emit_photons_args(cl::Kernel &kernel, u32 batch_offset, u32 photons_to_emit,
